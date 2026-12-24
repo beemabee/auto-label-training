@@ -8,7 +8,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from .config import REPO_ROOT, Settings
+from .config import LOCAL_HOSTS, REPO_ROOT, Settings
 from .routes import router
 from .service import Service, ServiceError
 
@@ -23,7 +23,7 @@ def create_app(service: Service) -> FastAPI:
     )
     app.state.service = service
     # There is no login, so only answer requests addressed to this machine.
-    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(LOCAL_HOSTS))
 
     @app.exception_handler(ServiceError)
     async def service_error(_: Request, exc: ServiceError) -> JSONResponse:

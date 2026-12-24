@@ -105,6 +105,7 @@ class MockService:
         self.frame_paths: dict[str, Path] = {}
         self.classes: dict[str, s.LabelClass] = {}
         self.boxes: dict[str, list[s.Annotation]] = {}
+        self.human_edited: set[str] = set()  # frames whose boxes a person saved; engines never write to them
         self.calibrations: dict[str, s.Calibration] = {}
         self.runs: dict[str, s.ModelRun] = {}
         self.metrics: dict[str, list[s.EpochMetric]] = {}
@@ -552,6 +553,7 @@ class MockService:
                 if x < -0.5 or y < -0.5 or x + w > frame.width + 0.5 or y + h > frame.height + 0.5:
                     raise Invalid("A box is outside the image")
                 boxes.append(self._merge(before.get(item.id or ""), item))
+            self.human_edited.add(frame_id)
             by_engine = frame.status not in (s.FrameStatus.unlabeled, s.FrameStatus.labeled)
             self._set_boxes(frame, boxes, s.FrameStatus.reviewed if by_engine else s.FrameStatus.labeled)
             return self.get_annotations(frame_id)
@@ -608,19 +610,34 @@ class MockService:
     def start_autolabel(self, project_id: str, body: s.AutoLabelRequest) -> s.Job:
         with self.lock:
             self.get_project(project_id)
+            own = {c.id: c for c in self._project_classes(project_id)}
+            if set(body.thresholds) - set(own):
+                raise Invalid("thresholds names a class that is not in this project")
             if body.engine == s.AutoLabelEngine.zero_shot:
                 if not body.calibration_id:
                     raise Invalid("calibration_id is required for zero_shot")
-                chosen = self._get(self.calibrations, body.calibration_id, "Calibration").classes
-                prompts = {c.class_id: c.prompt for c in chosen if c.class_id in self.classes}
+                calibration = self._get(self.calibrations, body.calibration_id, "Calibration")
+                if calibration.project_id != project_id:
+                    raise NotFound("Calibration not found")
+                chosen = [c for c in calibration.classes if c.class_id in own]
+                if not chosen:
+                    raise Conflict(
+                        "None of the calibrated classes are in this project any more. Run calibration again."
+                    )
+                prompts = {c.class_id: c.prompt for c in chosen}
                 limits = {c.class_id: c.threshold for c in chosen} | body.thresholds
             else:
                 if not any(f.status in HUMAN_DONE for f in self._project_frames(project_id)):
                     raise Conflict("The active loop needs frames you have labeled or reviewed")
-                prompts = {c.id: (c.prompts or [c.name])[0] for c in self._project_classes(project_id)}
+                prompts = {c.id: (c.prompts or [c.name])[0] for c in own.values()}
                 limits = {class_id: 0.4 for class_id in prompts} | body.thresholds
             wanted = {s.FrameStatus.unlabeled} | ({s.FrameStatus.auto} if body.relabel_auto else set())
-            frames = [f for f in self._project_frames(project_id) if f.status in wanted]
+
+            def open_to_engine(frame: s.Frame) -> bool:
+                """A reopened frame is `auto` again, but boxes a person saved on it still belong to that person."""
+                return frame.status in wanted and frame.id not in self.human_edited
+
+            frames = [f for f in self._project_frames(project_id) if open_to_engine(f)]
             if not frames:
                 raise Conflict("There are no frames left to label")
 
@@ -628,19 +645,19 @@ class MockService:
                 labeler = MockAutoLabeler(0.15 * self.speed)
                 results = labeler.detect([self._ref(f) for f in frames], prompts, min(limits.values(), default=0), ctx)
                 for i, (frame, result) in enumerate(zip(frames, results, strict=True), start=1):
-                    boxes = [
-                        s.Annotation(
-                            id=_id("box"),
-                            class_id=d.class_id,
-                            bbox=_clip(d.box, frame),
-                            source=s.AnnotationSource.auto,
-                            score=d.score,
-                        )  # fmt: skip
-                        for d in result.detections
-                        if d.score >= limits[d.class_id]
-                    ]
                     with self.lock:
-                        if frame.status in wanted:  # a person may have labeled it meanwhile
+                        boxes = [
+                            s.Annotation(
+                                id=_id("box"),
+                                class_id=d.class_id,
+                                bbox=_clip(d.box, frame),
+                                source=s.AnnotationSource.auto,
+                                score=d.score,
+                            )  # fmt: skip
+                            for d in result.detections
+                            if d.score >= limits[d.class_id] and d.class_id in self.classes  # deleted meanwhile
+                        ]
+                        if frame.id in self.frames and open_to_engine(frame):  # a person may have got there first
                             self._set_boxes(frame, boxes, s.FrameStatus.auto)
                     ctx.progress(i / len(frames), f"Frame {i} of {len(frames)}")
 
@@ -903,7 +920,9 @@ class MockService:
         speed, self.speed = self.speed, 0
         calibration = self._wait(self.start_calibrate(project.id, s.CalibrateRequest()))
         self._wait(self.start_autolabel(project.id, s.AutoLabelRequest(calibration_id=calibration.result_id)))
-        self.bulk_accept(project.id, s.BulkAcceptRequest(min_score=0.75))
+        # Scores are random, so accept the surest quarter rather than a fixed score: both queues always have frames.
+        scores = sorted(f.min_score for f in self._project_frames(project.id) if f.min_score is not None)
+        self.bulk_accept(project.id, s.BulkAcceptRequest(min_score=scores[len(scores) * 3 // 4]))
         run = self.create_run(project.id, s.RunCreate(config=s.TrainConfig(model_id="rfdetr-small", epochs=60)))
         self._wait(self.get_job(run.job_id))
         self.speed = speed

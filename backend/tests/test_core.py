@@ -8,6 +8,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from alt.calibration import Seed, best_threshold, calibrate, iou
+from alt.config import Settings
 from alt.db import AnnotationRow, AssetRow, ClassRow, FrameRow, ProjectRow, open_database
 from alt.engines import AutoLabeler, Detection, ImageDetections, ImageRef, JobContext
 from alt.interview import QUESTIONS
@@ -49,6 +50,20 @@ def test_calibrate_picks_the_prompt_that_matches_the_seeds():
     assert (result["helmet"].prompt, result["helmet"].verdict) == ("hard hat", "good")
     assert (result["person"].f1, result["person"].verdict) == (0, "poor")
     assert (result["truck"].f1, result["truck"].verdict) == (None, "no_examples")
+
+
+@pytest.mark.parametrize("host", ["0.0.0.0", "::", "192.168.1.20", "training-pc"])
+def test_server_refuses_to_listen_beyond_this_computer(monkeypatch, host):
+    monkeypatch.setenv("ALT_HOST", host)
+    with pytest.raises(ValueError, match="ALT_HOST"):
+        Settings.from_env()
+
+
+def test_server_listens_on_this_computer_by_default(monkeypatch):
+    monkeypatch.delenv("ALT_HOST", raising=False)
+    assert Settings.from_env().host == "127.0.0.1"
+    monkeypatch.setenv("ALT_HOST", "localhost")
+    assert Settings.from_env().host == "localhost"
 
 
 def test_every_question_is_a_spec_field():
