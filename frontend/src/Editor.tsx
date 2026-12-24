@@ -1,3 +1,4 @@
+import { Link } from 'react-router-dom'
 import { useState, useEffect, useRef } from 'react'
 import { Stage, Layer, Rect, Text, Image as Picture } from 'react-konva'
 import Markdown from 'react-markdown'
@@ -15,9 +16,22 @@ import {
   type S,
 } from './client'
 import { useSuggestions } from './Prepare'
-import { history, edit, redo, undo, persist, clamp, toImage, type Point, type History } from './annotationState'
+import {
+  smallestAt,
+  gesture,
+  sameBoxes,
+  history,
+  edit,
+  redo,
+  undo,
+  persist,
+  clamp,
+  toImage,
+  type Point,
+  type History,
+} from './annotationState'
 type Box = S['Annotation']
-type Draft = { revision: number; h: History<Box[]> }
+type Draft = { baseline: Box[]; revision: number; h: History<Box[]> }
 const drafts = new Map<string, Draft>()
 const source = { auto: 'Otomatis', manual: 'Manual', corrected: 'Dikoreksi' }
 export default function Editor({ id, classes, review = false }: Props & { review?: boolean }) {
@@ -94,6 +108,9 @@ export default function Editor({ id, classes, review = false }: Props & { review
             >
               Terima massal
             </button>
+            <Link to={'/' + id + '/auto-label?engine=active_loop'}>
+              Hasil belum baik? Latih dari koreksi, lalu label ulang
+            </Link>
           </>
         ) : (
           <form
@@ -162,7 +179,7 @@ function Workspace({
   const load = () => read(api.GET('/api/frames/{frame_id}/annotations', { params }))
   const saved = useData(['boxes', id, frame.revision], load)
   const [draft, set] = useState<Draft>(
-    () => drafts.get(id) || { revision: saved.revision, h: history(saved.items) },
+    () => drafts.get(id) || { baseline: saved.items, revision: saved.revision, h: history(saved.items) },
   )
   const { h } = draft
   const boxes = h.current
@@ -187,13 +204,14 @@ function Workspace({
   }, [dirty])
   function record(h: History<Box[]>) {
     const next = { ...draft, h }
-    drafts.set(id, next)
+    if (sameBoxes(h.current, draft.baseline)) drafts.delete(id)
+    else drafts.set(id, next)
     set(next)
     tell('')
   }
   function reset(data: S['AnnotationSet']) {
     drafts.delete(id)
-    set({ revision: data.revision, h: history(data.items) })
+    set({ baseline: data.items, revision: data.revision, h: history(data.items) })
     select(-1)
     show(undefined)
   }
@@ -314,9 +332,66 @@ function Workspace({
     img.onerror = () => tell('Gambar gagal dimuat')
     img.src = image(id)
   }, [id])
-  type Drag = { start: Point; mode: 'move' | 'resize' | 'pan' | 'draw'; index: number }
+  type Drag = { pan: true; start: Point } | { pan: false; start: Point; hit: number; handle: boolean }
   const [drag, start] = useState<Drag>()
-  const [preview, paint] = useState<number[]>()
+  const [hover, pointAt] = useState(-1)
+  const [preview, paint] = useState<{ index: number; bbox: number[] }>()
+  function pointerResult(p: Point) {
+    if (!drag || drag.pan) return
+    const mode = gesture(drag.start, p, drag.hit, selected, drag.handle)
+    if (mode === 'click') return
+    const a = toImage(drag.start, base, scale)
+    const b = toImage(p, base, scale)
+    b.x = Math.max(0, Math.min(width, b.x))
+    b.y = Math.max(0, Math.min(height, b.y))
+    const [x, y, w, h] = boxes[selected]?.bbox || []
+    const bbox = clamp(
+      mode === 'draw'
+        ? [Math.min(a.x, b.x), Math.min(a.y, b.y), Math.abs(a.x - b.x), Math.abs(a.y - b.y)]
+        : mode === 'move'
+          ? [x + b.x - a.x, y + b.y - a.y, w, h]
+          : [x, y, b.x - x, b.y - y],
+      width,
+      height,
+    )
+    return { index: mode === 'draw' ? -1 : selected, bbox }
+  }
+  function summary(items: Box[]) {
+    const counts = new Map<string, number>()
+    for (const b of items) counts.set(b.class_id, (counts.get(b.class_id) || 0) + 1)
+    return (
+      [...counts]
+        .map(([id, n]) => n + ' ' + (classes.find((c) => c.id === id)?.name || 'class terhapus'))
+        .join(', ') || 'Tidak ada kotak'
+    )
+  }
+  const tags: { x: number; y: number; width: number; text: string }[] = []
+  const focus = hover >= 0 ? hover : selected
+  // Reserve the detailed label first, then move short names away from occupied rows.
+  for (const i of [focus, ...boxes.map((_, i) => i).filter((i) => i !== focus)]) {
+    const box = boxes[i]
+    if (!box) continue
+    const [left, top] = preview?.index === i ? preview.bbox : box.bbox
+    const name = classes.find((c) => c.id === box.class_id)?.name || '?'
+    const text =
+      i === focus
+        ? i + 1 + ' ' + name + ' · ' + source[box.source]
+        : name.length > 10
+          ? name.slice(0, 9) + '…'
+          : name
+    const width = (text.length * 9 + 6) / scale
+    const x = Math.max(0, Math.min(left, (size.width - base.x) / scale - width))
+    for (const dy of [0, -18, 18, -36, 36]) {
+      const y = top + dy / scale
+      if (
+        y * scale + base.y < 0 ||
+        tags.some((t) => Math.abs(t.y - y) * scale < 17 && x < t.x + t.width && t.x < x + width)
+      )
+        continue
+      tags.push({ text, x, y, width })
+      break
+    }
+  }
   const current = boxes[selected]
   const selectedClass = current?.class_id ?? classes[active]?.id
   const back = () => {
@@ -417,7 +492,8 @@ function Workspace({
         {conflict && (
           <div role="alert">
             Draf Anda tetap ada. Versi server (revisi {conflict.revision})
-            <pre>{JSON.stringify(conflict.items, null, 2)}</pre>
+            <p>{summary(conflict.items)}</p>
+            <p>Draf Anda · {summary(boxes)}</p>
             <button
               onClick={() => {
                 if (confirm('Buang draf lokal?')) reset(conflict)
@@ -440,6 +516,7 @@ function Workspace({
             {...size}
             onWheel={(e) => {
               e.evt.preventDefault()
+              if (drag) return
               zoomAt(
                 e.target.getStage()!.getPointerPosition()!,
                 zoom * (e.evt.deltaY < 0 ? 1.15 : 1 / 1.15),
@@ -449,62 +526,49 @@ function Workspace({
               if (busy || !photo) return
               const p = e.target.getStage()!.getPointerPosition()!
               if (e.evt.button === 1 || e.evt.shiftKey) {
-                start({ mode: 'pan', index: -1, start: { x: p.x - origin.x, y: p.y - origin.y } })
+                start({ pan: true, start: { x: p.x - origin.x, y: p.y - origin.y } })
                 return
               }
               if (e.evt.button !== 0) return
               const point = toImage(p, base, scale)
               if (point.x < 0 || point.y < 0 || point.x > width || point.y > height) return
-              const index = Number(e.target.id() || -1)
-              select(index)
               start({
-                start: point,
-                index,
-                mode: index < 0 ? 'draw' : e.target.name() === 'handle' ? 'resize' : 'move',
+                pan: false,
+                start: p,
+                hit: smallestAt(boxes, point),
+                handle: e.target.name() === 'handle',
               })
             }}
             onMouseMove={(e) => {
-              if (!drag) return
               const p = e.target.getStage()!.getPointerPosition()!
-              const { start: a, index, mode } = drag
-              if (mode === 'pan') {
-                pan({ x: p.x - a.x, y: p.y - a.y })
-                return
-              }
-              const b = toImage(p, base, scale)
-              b.x = Math.max(0, Math.min(width, b.x))
-              b.y = Math.max(0, Math.min(height, b.y))
-              const [x, y, w, h] = boxes[index]?.bbox || []
-              paint(
-                clamp(
-                  mode === 'draw'
-                    ? [Math.min(a.x, b.x), Math.min(a.y, b.y), Math.abs(a.x - b.x), Math.abs(a.y - b.y)]
-                    : mode === 'move'
-                      ? [x + b.x - a.x, y + b.y - a.y, w, h]
-                      : [x, y, b.x - x, b.y - y],
-                  width,
-                  height,
-                ),
-              )
+              if (!drag) pointAt(smallestAt(boxes, toImage(p, base, scale)))
+              else if (drag.pan) pan({ x: p.x - drag.start.x, y: p.y - drag.start.y })
+              else paint(pointerResult(p))
             }}
             onMouseLeave={() => {
+              pointAt(-1)
               start(undefined)
               paint(undefined)
             }}
-            onMouseUp={() => {
-              if (drag && preview) {
-                if (drag.mode === 'draw') {
-                  if (preview[2] > 2 && preview[3] > 2) add(preview)
-                } else update(drag.index, { bbox: preview })
+            onMouseUp={(e) => {
+              if (!drag || drag.pan) {
+                start(undefined)
+                return
               }
+              const result = pointerResult(e.target.getStage()!.getPointerPosition()!)
+              if (!result) select(drag.hit)
+              else if (result.index === -1) add(result.bbox)
+              else if (result.bbox.some((v, i) => v !== boxes[result.index].bbox[i]))
+                update(result.index, { bbox: result.bbox })
               start(undefined)
               paint(undefined)
+              pointAt(-1)
             }}
           >
             <Layer {...base} scaleX={scale} scaleY={scale}>
               <Picture image={photo} width={width} height={height} listening={false} />
               {boxes.map((b, i) => {
-                const [x, y, w, h] = drag?.index === i && preview ? preview : b.bbox
+                const [x, y, w, h] = preview?.index === i ? preview.bbox : b.bbox
                 const c = classes.find((c) => c.id === b.class_id)
                 return (
                   <Rect
@@ -523,20 +587,12 @@ function Workspace({
                   />
                 )
               })}
-              {boxes.map((b, i) => {
-                const [x, y] = b.bbox
+              {tags.map(({ text, x, y }, i) => {
                 return (
                   <Text
                     key={i}
                     listening={false}
-                    text={
-                      i +
-                      1 +
-                      ' ' +
-                      (classes.find((c) => c.id === b.class_id)?.name || '') +
-                      ' · ' +
-                      source[b.source]
-                    }
+                    text={text}
                     x={x}
                     y={y}
                     fill="white"
@@ -559,13 +615,13 @@ function Workspace({
                   strokeWidth={1 / scale}
                 />
               )}
-              {preview && drag?.mode === 'draw' && (
+              {preview?.index === -1 && (
                 <Rect
                   listening={false}
-                  x={preview[0]}
-                  y={preview[1]}
-                  width={preview[2]}
-                  height={preview[3]}
+                  x={preview.bbox[0]}
+                  y={preview.bbox[1]}
+                  width={preview.bbox[2]}
+                  height={preview.bbox[3]}
                   stroke="white"
                   strokeWidth={2 / scale}
                 />
@@ -622,8 +678,9 @@ function Workspace({
         <details open>
           <summary>Pintasan</summary>
           <p>
-            Tarik untuk menggambar atau menggeser. Tarik sudut kanan bawah untuk mengubah ukuran. Shift +
-            tarik untuk menggeser gambar.
+            Tarik untuk menggambar. Klik kotak untuk memilih, lalu tarik untuk menggeser. Tekan Esc
+            sebelum menggambar di dalam kotak terpilih. Tarik sudut kanan bawah untuk mengubah ukuran.
+            Shift + tarik untuk menggeser gambar.
           </p>
           <p>
             N kotak baru · E pilih/edit · 1–9 class · Esc lepas · Del hapus · +/− zoom · I J K L geser ·
