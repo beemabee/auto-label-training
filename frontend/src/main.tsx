@@ -128,7 +128,7 @@ function Live({ job }: { job: S['Job'] }) {
     for (const name of ['progress', 'metric', 'end'])
       stream.addEventListener(name, update as EventListener)
     return () => stream.close()
-  }, [job.id])
+  }, [job.id, job.project_id])
   const value = event || job
   return (
     <div className="row">

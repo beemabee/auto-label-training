@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { toImage, clamp, history, edit, undo, redo, persist } from './editor.ts'
+import { toImage, clamp, history, edit, undo, redo, persist } from './annotationState.ts'
 test('translation and zoom use original pixels', () =>
   assert.deepEqual(toImage({ x: 30, y: 20 }, { x: -10, y: 4 }, 0.5), { x: 80, y: 32 }))
 test('clamp moves intact boxes and limits oversized or degenerate dimensions', () => {

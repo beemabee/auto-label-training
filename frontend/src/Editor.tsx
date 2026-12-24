@@ -15,7 +15,7 @@ import {
   type S,
 } from './client'
 import { useSuggestions } from './Prepare'
-import { history, edit, redo, undo, persist, clamp, toImage, type Point, type History } from './editor'
+import { history, edit, redo, undo, persist, clamp, toImage, type Point, type History } from './annotationState'
 type Box = S['Annotation']
 type Draft = { revision: number; h: History<Box[]> }
 const drafts = new Map<string, Draft>()
