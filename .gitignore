@@ -1,0 +1,14 @@
+# data CCTV, bobot model dan rahasia tidak boleh masuk git
+/data/
+*.pt
+*.pth
+*.onnx
+.env
+
+.venv/
+__pycache__/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+node_modules/
+frontend/dist/

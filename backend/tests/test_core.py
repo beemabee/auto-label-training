@@ -1,0 +1,84 @@
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from alt.calibration import Seed, best_threshold, calibrate, iou
+from alt.db import AnnotationRow, AssetRow, ClassRow, FrameRow, ProjectRow, open_database
+from alt.engines import AutoLabeler, Detection, ImageDetections, ImageRef, JobContext
+from alt.interview import QUESTIONS
+from alt.schemas import ProjectSpec, SplitConfig
+
+BOX = (10.0, 10.0, 20.0, 20.0)
+FAR = (200.0, 200.0, 20.0, 20.0)
+
+
+def test_iou():
+    assert iou(BOX, BOX) == 1
+    assert iou(BOX, FAR) == 0
+    assert iou((0, 0, 10, 10), (5, 0, 10, 10)) == pytest.approx(1 / 3)
+
+
+def test_best_threshold_drops_low_scoring_false_positives():
+    found = [Detection("c", BOX, 0.8), Detection("c", FAR, 0.3), Detection("c", BOX, 0.2)]
+    best = best_threshold({"a": [BOX]}, {"a": found})
+    assert (best.threshold, best.precision, best.recall, best.f1) == (0.8, 1, 1, 1)
+
+
+def test_equal_scores_are_counted_together():
+    best = best_threshold({"a": [BOX]}, {"a": [Detection("c", BOX, 0.5), Detection("c", FAR, 0.5)]})
+    assert best.precision == 0.5
+
+
+class ByPrompt(AutoLabeler):
+    name = "fake"
+
+    def detect(self, images, prompts, min_score, ctx):
+        for image in images:
+            yield ImageDetections(image.id, [Detection(c, BOX, 0.9) for c, p in prompts.items() if p == "hard hat"])
+
+
+def test_calibrate_picks_the_prompt_that_matches_the_seeds():
+    seed = Seed(ImageRef("a", Path("a.jpg"), 640, 480), [("helmet", BOX), ("person", FAR)])
+    prompts = {"helmet": ["helmet", "hard hat"], "person": ["person"], "truck": ["truck"]}
+    result = {c.class_id: c for c in calibrate(ByPrompt(), [seed], prompts, JobContext())}
+    assert (result["helmet"].prompt, result["helmet"].verdict) == ("hard hat", "good")
+    assert (result["person"].f1, result["person"].verdict) == (0, "poor")
+    assert (result["truck"].f1, result["truck"].verdict) == (None, "no_examples")
+
+
+def test_every_question_is_a_spec_field():
+    assert {q.id for q in QUESTIONS} == set(ProjectSpec.model_fields) - {"follow_up_answers"}
+    for question in QUESTIONS:
+        if question.type == "single":
+            assert getattr(ProjectSpec(), question.id) in {o.value for o in question.options}
+
+
+def test_split_must_sum_to_one():
+    with pytest.raises(ValueError):
+        SplitConfig(train=0.8, val=0.3, test=0.1)
+
+
+def test_deleting_a_project_deletes_everything_under_it(tmp_path):
+    with Session(open_database(tmp_path / "alt.db")) as session:
+        project = ProjectRow(name="p")
+        session.add(project)
+        session.flush()
+        asset = AssetRow(project_id=project.id, filename="a.mp4", path="a.mp4", kind="video", size_bytes=1)
+        label = ClassRow(project_id=project.id, position=0, name="person", color="#ffffff")
+        session.add_all([asset, label])
+        session.flush()
+        frame = FrameRow(project_id=project.id, asset_id=asset.id, index=0, path="f.jpg", width=1, height=1)
+        session.add(frame)
+        session.flush()
+        session.add(AnnotationRow(frame_id=frame.id, class_id=label.id, x=0, y=0, w=1, h=1, source="manual"))
+        session.commit()
+        assert session.get(ProjectRow, project.id).created_at.tzinfo == UTC
+        assert session.get(ProjectRow, project.id).created_at <= datetime.now(UTC)
+        session.delete(project)
+        session.commit()
+        assert session.scalar(select(func.count()).select_from(AnnotationRow)) == 0
