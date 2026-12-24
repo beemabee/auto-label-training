@@ -1,0 +1,40 @@
+import createClient from 'openapi-fetch'
+import {QueryClient,useMutation,useSuspenseQuery} from '@tanstack/react-query'
+import type {paths,components} from './api'
+export type S=components['schemas']
+export type Props={id:string,classes:S['LabelClass'][]}
+export const api=createClient<paths>()
+export const cache=new QueryClient({defaultOptions:{queries:{retry:false,refetchOnWindowFocus:false}}})
+export const path=(project_id:string)=>({path:{project_id}})
+export const image=(id:string,thumb=false)=>'/api/frames/'+encodeURIComponent(id)+'/image'+(thumb?'?size=thumb':'')
+export const pct=(x?:number|null)=>x==null?'—':(100*x).toFixed(1)+'%'
+export const status={unlabeled:'Belum dilabel',labeled:'Manual',auto:'Otomatis',reviewed:'Disetujui',rejected:'Ditolak'}
+export const jobs={queued:'Antre',running:'Berjalan',succeeded:'Selesai',failed:'Gagal',canceled:'Dibatalkan'}
+export function failure(code:number,message?:string){return Object.assign(new Error(message||'Permintaan gagal ('+code+')'),{code})}
+export async function read<T>(request:Promise<{data?:T,error?:S['ErrorBody'],response:Response}>){
+const {response,data,error}=await request
+if(!response.ok) throw failure(response.status,error?.message)
+return data as T
+}
+export function useData<T>(key:unknown[],load:()=>Promise<T>){
+return useSuspenseQuery({queryKey:key,queryFn:load}).data
+}
+export async function optional<T>(load:Promise<T>){try{return await load}catch(e){if((e as {code:number}).code===404)return null;throw e}}
+export function useAction(){
+const m=useMutation({mutationFn:async(fn:()=>Promise<unknown>)=>{await fn()},onSuccess:()=>cache.invalidateQueries(),onError:e=>alert(e.message)})
+return {run:m.mutate,busy:m.isPending}
+}
+// XHR exposes upload progress, which fetch does not yet provide.
+export function upload(url:string,file:File,progress?:(value:number)=>void){
+return new Promise<void>((resolve,reject)=>{
+const xhr=new XMLHttpRequest()
+xhr.open('POST',url)
+xhr.responseType='json'
+xhr.upload.onprogress=e=>{if(e.lengthComputable) progress?.(e.loaded/e.total)}
+xhr.onerror=()=>reject(new Error('Koneksi terputus'))
+xhr.onload=()=>xhr.status>=200&&xhr.status<300?resolve():reject(failure(xhr.status,xhr.response?.message))
+const data=new FormData()
+data.append('file',file)
+xhr.send(data)
+})
+}
