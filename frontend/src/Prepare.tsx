@@ -1,3 +1,4 @@
+import { useSearchParams } from 'react-router-dom'
 import { useState } from 'react'
 import {
   api,
@@ -32,6 +33,40 @@ export function Data({ id }: Props) {
   const [files, set] = useState<{ name: string; value: number; error?: string }[]>([])
   const [sending, send] = useState(false)
   const { run, busy } = useAction()
+  async function removeAsset(asset: S['Asset']) {
+    let offset = 0,
+      count = 0,
+      labels = 0
+    // Asset has no annotation count. Read metadata only when deletion is requested.
+    while (true) {
+      const page = await read(
+        api.GET('/api/projects/{project_id}/frames', {
+          params: { ...params, query: { offset, limit: 500 } },
+        }),
+      )
+      for (const frame of page.items) {
+        if (frame.asset_id !== asset.id) continue
+        count++
+        labels += frame.box_count
+      }
+      offset += page.items.length
+      if (!page.items.length || offset >= page.total) break
+    }
+    if (
+      !confirm(
+        'Hapus ' +
+          asset.filename +
+          '? ' +
+          count +
+          ' frame dan ' +
+          labels +
+          ' label (kotak) ikut terhapus.',
+      )
+    )
+      return
+    await read(api.DELETE('/api/assets/{asset_id}', { params: { path: { asset_id: asset.id } } }))
+    move(0)
+  }
   async function add(list: FileList) {
     if (sending) return
     send(true)
@@ -85,10 +120,25 @@ export function Data({ id }: Props) {
         <summary>{assets.length} file sumber</summary>
         {assets.map((a) => (
           <p key={a.id}>
-            {a.filename} · {a.frame_count} frame
+            {a.filename} · {a.frame_count} frame{' '}
+            <button disabled={busy || sending} onClick={() => run(() => removeAsset(a))}>
+              Hapus file
+            </button>
           </p>
         ))}
       </details>
+      <div className="row">
+        <strong>Ekspor dataset</strong>
+        {(['coco', 'yolo'] as const).map((format) => (
+          <a
+            key={format}
+            href={'/api/projects/' + encodeURIComponent(id) + '/export?format=' + format}
+            download
+          >
+            Unduh {format.toUpperCase()}
+          </a>
+        ))}
+      </div>
       <form
         className="row"
         onSubmit={(e) => {
@@ -313,7 +363,9 @@ export function Interview({ id, classes }: Props) {
       </form>
       <section>
         <h2>Class project</h2>
-        {classes.map((c) => c.name).join(', ') || 'Belum ada class. Tambahkan sendiri atau minta saran.'}
+        {classes.length
+          ? classes.map((c) => <ClassEditor key={c.id} label={c} />)
+          : 'Belum ada class. Tambahkan sendiri atau minta saran.'}
         <Candidates
           key={suggestions?.created_at}
           choices={suggestions?.classes || []}
@@ -333,6 +385,65 @@ export function Interview({ id, classes }: Props) {
         />
       </section>
     </div>
+  )
+}
+function ClassEditor({ label }: { label: S['LabelClass'] }) {
+  const { run, busy } = useAction()
+  const params = { path: { class_id: label.id } }
+  return (
+    <details>
+      <summary>
+        {label.name} · {label.box_count ?? 0} kotak
+      </summary>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault()
+          const data = new FormData(e.currentTarget)
+          const name = String(data.get('name')).trim()
+          const prompts = String(data.get('prompts'))
+            .split('\n')
+            .map((s) => s.trim())
+            .filter(Boolean)
+          run(() =>
+            read(
+              api.PATCH('/api/classes/{class_id}', {
+                params,
+                body: { name, color: String(data.get('color')), prompts },
+              }),
+            ),
+          )
+        }}
+      >
+        <div className="row">
+          <label>
+            Nama class <input name="name" maxLength={60} required defaultValue={label.name} />
+          </label>
+          <label>
+            Warna <input name="color" type="color" style={{ padding: 1 }} defaultValue={label.color} />
+          </label>
+        </div>
+        <label className="field">
+          Prompt (satu per baris)
+          <br />
+          <textarea name="prompts" rows={3} cols={40} defaultValue={label.prompts.join('\n')} />
+        </label>
+        <button disabled={busy}>Simpan perubahan class</button>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => {
+            if (
+              confirm(
+                'Hapus class ' + label.name + '? ' + (label.box_count ?? 0) + ' kotak ikut terhapus.',
+              )
+            )
+              run(() => read(api.DELETE('/api/classes/{class_id}', { params })))
+          }}
+        >
+          Hapus class
+        </button>
+      </form>
+    </details>
   )
 }
 function Candidates({
@@ -410,7 +521,8 @@ function Candidates({
     </form>
   )
 }
-export function Auto(props: Props) {
+type AutoProps = Props & { counts: S['ProjectCounts'] }
+export function Auto(props: AutoProps) {
   const { id } = props
   const params = path(id)
   const cal = useData([id, 'cal'], () =>
@@ -428,18 +540,21 @@ export function Auto(props: Props) {
       >
         Jalankan kalibrasi
       </button>
-      {cal ? (
-        <Thresholds key={cal.id} cal={cal} {...props} />
-      ) : (
-        <p>Label seed terlebih dahulu, lalu ukur kecocokan setiap class.</p>
-      )}
+      <Thresholds key={cal?.id} cal={cal} {...props} />
     </>
   )
 }
-function Thresholds({ id, classes, cal }: Props & { cal: S['Calibration'] }) {
+function Thresholds({ id, classes, counts, cal }: AutoProps & { cal: S['Calibration'] | null }) {
   const { run, busy } = useAction()
-  const [engine, set] = useState(cal.recommendation)
-  const active = cal.recommendation === 'active_loop'
+  const [search] = useSearchParams()
+  const loop = search.get('engine') === 'active_loop'
+  const [engine, set] = useState<S['AutoLabelEngine']>(loop || !cal ? 'active_loop' : cal.recommendation)
+  const active = cal?.recommendation === 'active_loop'
+  const { unlabeled = 0, auto = 0 } = counts
+  const [override, toggle] = useState<boolean>()
+  const relabel = auto > 0 && (override ?? (loop || !unlabeled))
+  const total = unlabeled + (relabel ? auto : 0)
+  const calibrated = cal?.classes.filter((c) => classes.some((x) => x.id === c.class_id)) || []
   return (
     <form
       onSubmit={(e) => {
@@ -451,9 +566,10 @@ function Thresholds({ id, classes, cal }: Props & { cal: S['Calibration'] }) {
               params: path(id),
               body: {
                 engine,
-                calibration_id: engine === 'zero_shot' ? cal.id : null,
+                calibration_id: engine === 'zero_shot' ? cal?.id : null,
+                relabel_auto: relabel,
                 thresholds: Object.fromEntries(
-                  cal.classes.map((c) => [c.class_id, Number(data.get(c.class_id))]),
+                  calibrated.map((c) => [c.class_id, Number(data.get(c.class_id))]),
                 ),
               },
             }),
@@ -461,66 +577,93 @@ function Thresholds({ id, classes, cal }: Props & { cal: S['Calibration'] }) {
         )
       }}
     >
+      {cal && (
+        <>
+          <p>
+            Perkiraan ini cenderung optimistis karena penyetelan dan penilaian memakai {cal.seed_frames}{' '}
+            seed yang sama.
+          </p>
+          <p>
+            Precision menunjukkan proporsi prediksi yang benar. Recall menunjukkan proporsi objek yang
+            ditemukan. F1 menyeimbangkan keduanya.
+          </p>
+          <table>
+            <thead>
+              <tr>
+                {['Class', 'Precision', 'Recall', 'F1', 'Penilaian', 'Ambang skor'].map((s) => (
+                  <th key={s}>{s}</th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {calibrated.map((c) => (
+                <tr key={c.class_id}>
+                  <td>{classes.find((x) => x.id === c.class_id)?.name || c.prompt}</td>
+                  <td>{pct(c.precision)}</td>
+                  <td>{pct(c.recall)}</td>
+                  <td>{pct(c.f1)}</td>
+                  <td>
+                    {
+                      {
+                        good: 'Cukup andal',
+                        weak: 'Perlu diperiksa',
+                        poor: 'Sering keliru',
+                        no_examples: 'Belum ada contoh',
+                      }[c.verdict]
+                    }
+                  </td>
+                  <td>
+                    <input
+                      aria-label={'Ambang ' + c.prompt}
+                      type="number"
+                      required
+                      min="0"
+                      max="1"
+                      step="any"
+                      name={c.class_id}
+                      defaultValue={c.threshold}
+                    />
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <p>
+            {active
+              ? 'Disarankan active loop agar model belajar langsung dari label Anda.'
+              : 'Disarankan zero-shot dengan prompt hasil kalibrasi.'}
+          </p>
+        </>
+      )}
+      <h2>Label otomatis</h2>
       <p>
-        Perkiraan ini cenderung optimistis karena penyetelan dan penilaian memakai {cal.seed_frames} seed
-        yang sama.
+        Active loop belajar dari label manual dan hasil koreksi tanpa perlu kalibrasi. Zero-shot
+        memerlukan kalibrasi.
       </p>
+      <label>
+        <input
+          type="checkbox"
+          checked={relabel}
+          disabled={!auto}
+          onChange={(e) => toggle(e.target.checked)}
+        />
+        Label ulang frame otomatis yang belum direview ({auto})
+      </label>
       <p>
-        Precision menunjukkan proporsi prediksi yang benar. Recall menunjukkan proporsi objek yang
-        ditemukan. F1 menyeimbangkan keduanya.
-      </p>
-      <table>
-        <thead>
-          <tr>
-            {['Class', 'Precision', 'Recall', 'F1', 'Penilaian', 'Ambang skor'].map((s) => (
-              <th key={s}>{s}</th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          {cal.classes.map((c) => (
-            <tr key={c.class_id}>
-              <td>{classes.find((x) => x.id === c.class_id)?.name || c.prompt}</td>
-              <td>{pct(c.precision)}</td>
-              <td>{pct(c.recall)}</td>
-              <td>{pct(c.f1)}</td>
-              <td>
-                {
-                  {
-                    good: 'Cukup andal',
-                    weak: 'Perlu diperiksa',
-                    poor: 'Sering keliru',
-                    no_examples: 'Belum ada contoh',
-                  }[c.verdict]
-                }
-              </td>
-              <td>
-                <input
-                  aria-label={'Ambang ' + c.prompt}
-                  type="number"
-                  required
-                  min="0"
-                  max="1"
-                  step="any"
-                  name={c.class_id}
-                  defaultValue={c.threshold}
-                />
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      <p>
-        {active
-          ? 'Disarankan active loop agar model belajar langsung dari label Anda.'
-          : 'Disarankan zero-shot dengan prompt hasil kalibrasi.'}
+        {total} frame akan dilabel. Ada {unlabeled} frame tanpa label. Label manual dan hasil review
+        tidak akan ditimpa.
       </p>
       <select aria-label="Mesin" value={engine} onChange={(e) => set(e.target.value as typeof engine)}>
         <option value="active_loop">Active loop</option>
-        <option value="zero_shot">Zero-shot</option>
+        <option disabled={!calibrated.length} value="zero_shot">
+          Zero-shot
+        </option>
       </select>
-      <button className="primary" disabled={busy}>
-        Label sisa frame
+      <button
+        className="primary"
+        disabled={busy || !total || !classes.length || (engine === 'zero_shot' && !calibrated.length)}
+      >
+        {relabel ? 'Label ulang frame' : 'Label sisa frame'}
       </button>
     </form>
   )

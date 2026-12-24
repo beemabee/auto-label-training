@@ -217,7 +217,7 @@ function Project() {
           <Data {...props} />,
           <Interview {...props} />,
           <Editor {...props} />,
-          <Auto {...props} />,
+          <Auto {...props} counts={c} />,
           <Editor {...props} review />,
           <Train {...props} />,
           <Results {...props} runs={runs} />,
