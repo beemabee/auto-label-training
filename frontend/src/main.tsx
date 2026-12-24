@@ -26,9 +26,12 @@ return <article key={id}><Link to={'/'+id+'/data'}>{cover_frame_id?<img alt="" s
 <button disabled={busy} onClick={()=>{if(confirm('Hapus project '+name+' beserta seluruh datanya?'))run(()=>read(api.DELETE('/api/projects/{project_id}',{params:path(id)})))}}>Hapus</button></article>})}</div></>}
 function Live({job}:{job:S['Job']}){
 const [event,set]=useState<S['JobEvent']>()
+const [offline,connectionLost]=useState(false)
 const {run,busy}=useAction()
 useEffect(()=>{
 const stream=new EventSource('/api/jobs/'+job.id+'/stream')
+stream.onerror=()=>{connectionLost(true);void cache.invalidateQueries({queryKey:[job.project_id,'jobs']})}
+stream.onopen=()=>connectionLost(false)
 function update(e:MessageEvent){
 const data:S['JobEvent']=JSON.parse(e.data)
 set(data)
@@ -39,7 +42,7 @@ for(const name of ['progress','metric','end'])stream.addEventListener(name,updat
 return ()=>stream.close()
 },[job.id])
 const value=event||job
-return <div className="row">{value.message||jobs[value.status]} <progress value={value.progress}/> {pct(value.progress)}<button disabled={busy} onClick={()=>run(()=>read(api.POST('/api/jobs/{job_id}/cancel',{params:{path:{job_id:job.id}}})))}>Batal</button></div>
+return <div className="row">{offline?'Koneksi terputus, mencoba lagi…':value.message||jobs[value.status]} <progress value={value.progress}/> {pct(value.progress)}<button disabled={busy} onClick={()=>run(()=>read(api.POST('/api/jobs/{job_id}/cancel',{params:{path:{job_id:job.id}}})))}>Batal</button></div>
 }
 const stages=['Data','Interview','Label','Auto-label','Review','Train','Hasil']
 function Project(){
@@ -51,7 +54,7 @@ const history=useData([id,'jobs'],()=>read(api.GET('/api/projects/{project_id}/j
 const runs=useData([id,'runs'],()=>read(api.GET('/api/projects/{project_id}/runs',{params})))
 const c=p.counts
 const seeds=useData([id,'pendingSeeds'],()=>read(api.GET('/api/projects/{project_id}/frames',{params:{...params,query:{is_seed:true,status:'unlabeled',limit:1}}})))
-const done=[!!c.frames,!!classes.length,!!c.seeds&&!seeds.total,history.some(j=>j.kind==='autolabel'&&j.status==='succeeded')||!!(c.auto||c.reviewed||c.rejected),!c.auto&&!!(c.reviewed||c.rejected),!!runs.length,runs.some(r=>r.status==='succeeded')]
+const done=[!!c.frames,!!classes.length,!!c.seeds&&!seeds.total,history.some(j=>j.kind==='autolabel'&&j.status==='succeeded')||!!(c.auto||c.reviewed||c.rejected),!c.auto&&!!(c.reviewed||c.rejected),runs.some(r=>r.status==='succeeded'),runs.some(r=>r.status==='succeeded')]
 const current=stages.findIndex(s=>s.toLowerCase()===stage)
 const next=stages[done.indexOf(false)]
 const props={id,classes}

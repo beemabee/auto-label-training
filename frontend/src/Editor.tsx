@@ -14,13 +14,14 @@ const [filter,set]=useState<S['FrameStatus']>('auto')
 const params=path(id)
 const guide=useSuggestions(id)?.labeling_guide
 const {run,busy}=useAction()
-const [threshold,change]=useState(.9)
+const [score,change]=useState('0.9')
+const threshold=Number(score)
 const [locked,lock]=useState(false)
 const page=useData([id,'queue',review,filter,offset],()=>read(api.GET('/api/projects/{project_id}/frames',{params:{...params,query:{offset,limit:1,...(review?{status:filter,sort:'score' as const}:{is_seed:true})}}})))
 const frame=page.items[0]
 return <><div className="row">{review?<><select disabled={locked} aria-label="Antrean" value={filter} onChange={e=>{set(e.target.value as typeof filter);move(0)}}>{(['auto','reviewed','rejected'] as const).map(k=><option value={k} key={k}>{status[k]}</option>)}</select>Skor terendah dahulu
-<label>Skor minimum <input type="number" step=".01" min="0" max="1" value={threshold} onChange={e=>change(e.target.valueAsNumber)}/></label>
-<button disabled={locked||busy||!(threshold>=0&&threshold<=1)} onClick={()=>{if(confirm('Terima semua frame otomatis dengan skor minimum ≥ '+threshold+'?'))run(async()=>{const r=await read(api.POST('/api/projects/{project_id}/review/bulk-accept',{params,body:{min_score:threshold}}));move(0);alert(r.accepted+' diterima, '+r.remaining+' tersisa')})}}>Terima massal</button></>:<form onSubmit={e=>{e.preventDefault();const count=Number(new FormData(e.currentTarget).get('count'));run(async()=>{await read(api.POST('/api/projects/{project_id}/seeds',{params,body:{count}}));move(0)})}}><input name="count" aria-label="Jumlah seed" type="number" required min="1" max="100" defaultValue="15"/><button disabled={locked||busy}>Pilih seed otomatis</button></form>}
+<label>Skor minimum <input type="number" step=".01" min="0" max="1" value={score} onChange={e=>change(e.target.value)}/></label>
+<button disabled={locked||busy||!score||!(threshold>=0&&threshold<=1)} onClick={()=>{if(confirm('Terima semua frame otomatis dengan skor minimum ≥ '+threshold+'?'))run(async()=>{const r=await read(api.POST('/api/projects/{project_id}/review/bulk-accept',{params,body:{min_score:threshold}}));move(0);alert(r.accepted+' diterima, '+r.remaining+' tersisa')})}}>Terima massal</button></>:<form onSubmit={e=>{e.preventDefault();const count=Number(new FormData(e.currentTarget).get('count'));run(async()=>{await read(api.POST('/api/projects/{project_id}/seeds',{params,body:{count}}));move(0)})}}><input name="count" aria-label="Jumlah seed" type="number" required min="1" max="100" defaultValue="15"/><button disabled={locked||busy}>Pilih seed otomatis</button></form>}
 {page.total} frame {frame&&<>· #{frame.index} · {status[frame.status]} {review&&pct(frame.min_score)}</>}</div>
 {!classes.length?<p>Buat class di Interview dahulu.</p>:!frame?<p>Antrean kosong. {offset>0&&<button onClick={()=>move(0)}>Kembali ke awal</button>}</p>:<Workspace key={frame.id} {...{classes,frame,review,offset,move,total:page.total,guide,lock}}/>}</>
 }
@@ -60,7 +61,7 @@ record(edit(h,[...boxes,{id:'',bbox,class_id:classes[active].id,source:'manual',
 select(boxes.length)
 }
 function remove(){if(boxes[selected]){record(edit(h,boxes.filter((_,i)=>i!==selected)));select(-1)}}
-function pick(i:number){if(classes[i]){choose(i);if(boxes[selected])update(selected,{class_id:classes[i].id})}}
+function pick(i:number){if(classes[i]){choose(i);if(boxes[selected]&&boxes[selected].class_id!==classes[i].id)update(selected,{class_id:classes[i].id})}}
 async function save(next?:number,force=false){
 if(busy)return
 if(!dirty&&next!=null){move(next);return}
@@ -101,26 +102,27 @@ type Drag={start:Point,mode:'move'|'resize'|'pan'|'draw',index:number}
 const [drag,start]=useState<Drag>()
 const [preview,paint]=useState<number[]>()
 const current=boxes[selected]
-const back=()=>{record(undo(h));select(-1)}
-const forward=()=>{record(redo(h));select(-1)}
+const selectedClass=current?.class_id??classes[active]?.id
+const back=()=>{if(!h.past.length)return;record(undo(h));select(-1)}
+const forward=()=>{if(!h.future.length)return;record(redo(h));select(-1)}
 useEffect(()=>{
 function key(e:KeyboardEvent){
-if(busy||e.altKey||e.metaKey||e.target instanceof HTMLInputElement||e.target instanceof HTMLSelectElement)return
+if(busy||drag||e.altKey||e.metaKey||e.target instanceof HTMLInputElement||e.target instanceof HTMLSelectElement)return
 const k=e.key.toLowerCase()
 if(e.ctrlKey){if(k==='z')back();else if(k==='y')forward();else if(k==='s')void save();else return}
 else if(k==='arrowright'&&offset+1<total)void save(offset+1)
 else if(k==='arrowleft'&&offset)void save(offset-1)
 else if(k==='delete')remove()
 else if(k==='escape')select(-1)
-else if(k==='n')add([width*.4,height*.4,width*.2,height*.2])
+else if(k==='n')add(clamp([width*.4,height*.4,width*.2,height*.2],width,height))
 else if(k==='e'&&boxes.length)select((selected+1)%boxes.length)
 else if(k==='+'||k==='-')zoomAt(center,zoom*(k==='+'?1.25:.8))
-else if(k.startsWith('arrow')&&e.shiftKey)return
+
 else if('ijkl'.includes(k)&&k.length===1)pan({x:origin.x+({j:40,l:-40}[k]||0),y:origin.y+({i:40,k:-40}[k]||0)})
 else if(/^[1-9]$/.test(k))pick(+k-1)
 else if(review&&k==='a')void decide('accept')
 else if(review&&k==='r')void decide('reject')
-else if(review&&k==='o')void decide('reopen')
+else if(review&&frame.status!=='auto'&&k==='o')void decide('reopen')
 else return
 e.preventDefault()
 }
@@ -128,7 +130,7 @@ window.addEventListener('keydown',key)
 return ()=>window.removeEventListener('keydown',key)
 })
 return <div className="work"><section>
-<div className="row"><button disabled={!offset||busy} onClick={()=>save(offset-1)}>←</button>{offset+1} / {total}<button disabled={offset+1>=total||busy} onClick={()=>save(offset+1)}>→</button>
+<div className="row"><button aria-label="Frame sebelumnya" disabled={!offset||busy} onClick={()=>save(offset-1)}>←</button>{offset+1} / {total}<button aria-label="Frame berikutnya" disabled={offset+1>=total||busy} onClick={()=>save(offset+1)}>→</button>
 <button disabled={busy||!h.past.length} onClick={back}>Urungkan</button><button disabled={busy||!h.future.length} onClick={forward}>Ulangi</button>
 <button onClick={()=>zoomAt(center,1)}>{Math.round(zoom*100)}% · Pas</button>
 <button className="primary" disabled={busy} onClick={()=>save()}>{boxes.length?'Simpan':'Simpan kosong'}{dirty?' *':''}</button>
@@ -165,11 +167,11 @@ onMouseUp={()=>{if(drag&&preview){if(drag.mode==='draw'){if(preview[2]>2&&previe
 const [x,y,w,h]=drag?.index===i&&preview?preview:b.bbox
 const c=classes.find(c=>c.id===b.class_id)
 return <Rect key={'b'+i} id={String(i)} x={x} y={y} width={w} height={h} stroke={c?.color||'white'} strokeWidth={(selected===i?4:2)/scale} fill="rgba(0,0,0,.04)" dash={(b.source==='auto'?[8,5]:b.source==='corrected'?[2,3]:[]).map(x=>x/scale)}/>})}
-{boxes.map((b,i)=>{const [x,y]=b.bbox;return <Text key={i} listening={false} text={(i+1)+' '+source[b.source]} x={x} y={y} fill="white" shadowColor="black" shadowBlur={4/scale} fontSize={14/scale}/>})}
+{boxes.map((b,i)=>{const [x,y]=b.bbox;return <Text key={i} listening={false} text={(i+1)+' '+(classes.find(c=>c.id===b.class_id)?.name||'')+' · '+source[b.source]} x={x} y={y} fill="white" shadowColor="black" shadowBlur={4/scale} fontSize={14/scale}/>})}
 {current&&<Rect id={String(selected)} name="handle" x={current.bbox[0]+current.bbox[2]-10/scale} y={current.bbox[1]+current.bbox[3]-10/scale} width={12/scale} height={12/scale} fill="white" stroke="black" strokeWidth={1/scale}/>}
 {preview&&drag?.mode==='draw'&&<Rect listening={false} x={preview[0]} y={preview[1]} width={preview[2]} height={preview[3]} stroke="white" strokeWidth={2/scale}/>}
 </Layer></Stage></div></section>
-<aside><h2>Class</h2><fieldset disabled={busy}>{classes.map((c,i)=><button key={c.id} aria-pressed={active===i} style={{borderLeft:'6px solid '+c.color}} onClick={()=>pick(i)}>{i+1} {c.name}</button>)}
+<aside><h2>Class</h2><fieldset disabled={busy}>{classes.map((c,i)=><button key={c.id} aria-pressed={selectedClass===c.id} style={{borderLeft:'6px solid '+c.color}} onClick={()=>pick(i)}>{i+1} {c.name}</button>)}
 <h2>Kotak · {boxes.length}</h2>{boxes.map((b,i)=><button className="line" key={i} aria-pressed={selected===i} onClick={()=>select(i)}>{i+1} · {classes.find(c=>c.id===b.class_id)?.name} · {source[b.source]} {pct(b.score)}</button>)}
 {current&&<>{current.bbox.map((value,i)=><label key={i}>{['X','Y','Lebar','Tinggi'][i]} <input type="number" value={value} step="any" onChange={e=>update(selected,{bbox:clamp(current.bbox.map((v,j)=>i===j?Number(e.target.value):v),width,height)})}/></label>)}<button onClick={remove}>Hapus kotak</button></>}</fieldset>
 <details open><summary>Pintasan</summary><p>Tarik untuk menggambar atau menggeser. Tarik sudut kanan bawah untuk mengubah ukuran. Shift + tarik untuk menggeser gambar.</p>
