@@ -85,7 +85,7 @@ def test_full_flow_from_upload_to_report(client):
 
 
 def demo(client):
-    return next(p for p in ok(client.get("/api/projects")) if p["name"] == "Demo gudang")
+    return next(p for p in ok(client.get("/api/projects")) if p["name"] == "Warehouse demo")
 
 
 def test_demo_project_covers_every_step(client):

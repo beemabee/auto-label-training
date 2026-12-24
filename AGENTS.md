@@ -35,7 +35,7 @@ Di Windows ganti `.venv/bin/` dengan `.venv\Scripts\`. Data server mock hilang s
 
 - Target utama adalah Windows 11. Pakai `pathlib`, jangan bergantung pada `fork` atau perintah shell Unix.
 - Satu pengguna, tanpa login, hanya di localhost. Jangan menambah autentikasi atau membuka CORS.
-- Teks antarmuka berbahasa Indonesia. Istilah teknis yang lazim tetap Inggris: frame, label, class, train, epoch.
+- Teks antarmuka dan pesan API berbahasa Inggris baku (keputusan user, 24 Des 2026). Dokumen untuk manusia tetap berbahasa Indonesia.
 - Kode, nama variabel, dan komentar berbahasa Inggris.
 - Bbox selalu `[x, y, w, h]` dalam piksel gambar asli, titik nol di kiri atas.
 - Pekerjaan manusia tidak pernah ditimpa mesin.

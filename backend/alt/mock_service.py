@@ -35,7 +35,7 @@ FINISHED = {s.JobStatus.succeeded, s.JobStatus.failed, s.JobStatus.canceled}
 
 MODELS = [
     s.ModelOption(
-        id="rfdetr-nano", family="rfdetr", label="RF-DETR Nano", size="nano", license="Apache-2.0", note="Paling cepat"
+        id="rfdetr-nano", family="rfdetr", label="RF-DETR Nano", size="nano", license="Apache-2.0", note="Fastest"
     ),
     s.ModelOption(id="rfdetr-small", family="rfdetr", label="RF-DETR Small", size="small", license="Apache-2.0"),
     s.ModelOption(id="rfdetr-medium", family="rfdetr", label="RF-DETR Medium", size="medium", license="Apache-2.0"),
@@ -45,7 +45,7 @@ MODELS = [
         label="RF-DETR Large",
         size="large",
         license="Apache-2.0",
-        note="Paling akurat",
+        note="Most accurate",
     ),
     s.ModelOption(
         id="yolo26n",
@@ -53,7 +53,7 @@ MODELS = [
         label="YOLO26 Nano",
         size="nano",
         license="AGPL-3.0",
-        note="Cek lisensi sebelum dipakai",
+        note="Check the licence before use",
     ),
     s.ModelOption(
         id="yolo26s",
@@ -61,7 +61,7 @@ MODELS = [
         label="YOLO26 Small",
         size="small",
         license="AGPL-3.0",
-        note="Cek lisensi sebelum dipakai",
+        note="Check the licence before use",
     ),
     s.ModelOption(
         id="yolo26m",
@@ -69,7 +69,7 @@ MODELS = [
         label="YOLO26 Medium",
         size="medium",
         license="AGPL-3.0",
-        note="Cek lisensi sebelum dipakai",
+        note="Check the licence before use",
     ),
     s.ModelOption(
         id="fasterrcnn-r50",
@@ -77,7 +77,7 @@ MODELS = [
         label="Faster R-CNN R50",
         size="medium",
         license="BSD-3-Clause",
-        note="CNN klasik, sebagai pembanding",
+        note="Classic CNN, for comparison",
     ),
 ]
 
@@ -123,7 +123,7 @@ class MockService:
         try:
             return table[key]
         except KeyError:
-            raise NotFound(f"{what} tidak ditemukan") from None
+            raise NotFound(f"{what} not found") from None
 
     def _project_frames(self, project_id: str) -> list[s.Frame]:
         return sorted((f for f in self.frames.values() if f.project_id == project_id), key=lambda f: f.index)
@@ -201,14 +201,14 @@ class MockService:
                 result_id = work(ctx)
                 with self.lock:
                     job.progress, job.result_id = 1, result_id
-                    self._finish(job, s.JobStatus.succeeded, "Selesai")
+                    self._finish(job, s.JobStatus.succeeded, "Done")
             except JobCanceled:
                 with self.lock:
-                    self._finish(job, s.JobStatus.canceled, "Dibatalkan")
+                    self._finish(job, s.JobStatus.canceled, "Canceled")
             except Exception as exc:  # a job must never kill the queue
                 with self.lock:
                     job.error = f"{type(exc).__name__}: {exc}"
-                    self._finish(job, s.JobStatus.failed, "Gagal")
+                    self._finish(job, s.JobStatus.failed, "Failed")
 
     def _steps(self, ctx: JobContext, count: int, seconds: float, label: str) -> None:
         for i in range(count):
@@ -227,10 +227,10 @@ class MockService:
         with self.lock:
             job = self.get_job(job_id)
             if job.status in FINISHED:
-                raise Conflict("Job sudah selesai")
+                raise Conflict("This job has already finished")
             self.cancels[job_id].set()
             if job.status == s.JobStatus.queued:
-                self._finish(job, s.JobStatus.canceled, "Dibatalkan")
+                self._finish(job, s.JobStatus.canceled, "Canceled")
             return job
 
     def job_events(self, job_id: str, after_seq: int) -> list[s.JobEvent]:
@@ -308,13 +308,13 @@ class MockService:
             self.get_project(project_id)
             frames = self._project_frames(project_id)
             if not frames:
-                raise Conflict("Belum ada frame. Upload dan ekstrak dulu.")
+                raise Conflict("There are no frames yet. Add files and extract frames first.")
 
             def work(ctx: JobContext) -> None:
-                self._steps(ctx, 5, 0.5, "Membaca frame")
+                self._steps(ctx, 5, 0.5, "Reading frames")
                 self.suggestions[project_id] = self._suggestion(frames[:20])
 
-            return self._enqueue(project_id, s.JobKind.suggest, work, "Menunggu giliran")
+            return self._enqueue(project_id, s.JobKind.suggest, work, "Waiting in the queue")
 
     def _suggestion(self, frames: list[s.Frame]) -> s.SuggestionResult:
         seen: dict[str, list[str]] = {"person": [], "helmet": [], "forklift": []}
@@ -322,9 +322,9 @@ class MockService:
             for kind in {kind for kind, _ in read_truth(self.frame_paths[frame.id])}:
                 seen[kind].append(frame.id)
         text = {
-            "person": ("Orang, berdiri atau berjalan, terlihat minimal setengah badan.", ["person", "worker"]),
-            "helmet": ("Helm keselamatan yang sedang dipakai di kepala.", ["safety helmet", "hard hat"]),
-            "forklift": ("Forklift utuh termasuk garpunya, sedang jalan atau parkir.", ["forklift", "forklift truck"]),
+            "person": ("A person standing or walking, with at least half the body visible.", ["person", "worker"]),
+            "helmet": ("A safety helmet worn on the head.", ["safety helmet", "hard hat"]),
+            "forklift": ("A whole forklift including its forks, moving or parked.", ["forklift", "forklift truck"]),
         }
         return s.SuggestionResult(
             engine="mock",
@@ -343,22 +343,22 @@ class MockService:
             follow_up_questions=[
                 s.FollowUpQuestion(
                     id="helmet_not_worn",
-                    question="Helm yang dipegang atau tergeletak ikut dilabel?",
-                    why="Terlihat helm yang tidak dipakai di beberapa frame.",
+                    question="Should a helmet that is held or lying around be labeled?",
+                    why="Some frames show helmets that nobody is wearing.",
                     options=["Ya", "Tidak"],
                 )  # fmt: skip
             ],
             labeling_guide=(
-                "- Gambar kotak serapat mungkin ke tepi object.\n"
-                "- Label **setiap** object dari class yang dipilih, termasuk yang kecil di belakang.\n"
-                "- Helm punya kotak sendiri, terpisah dari orangnya."
+                "- Draw each box as tight to the object as you can.\n"
+                "- Label **every** object of the chosen classes, including small ones in the background.\n"
+                "- A helmet gets its own box, separate from the person."
             ),
             created_at=_now(),
         )
 
     def get_suggestions(self, project_id: str) -> s.SuggestionResult:
         self.get_project(project_id)
-        return self._get(self.suggestions, project_id, "Saran object")
+        return self._get(self.suggestions, project_id, "Class suggestions")
 
     # ------------------------------------------------------------------ assets & frames
 
@@ -370,7 +370,7 @@ class MockService:
         self.get_project(project_id)
         suffix = Path(filename).suffix.lower()
         if suffix not in VIDEO_SUFFIXES | IMAGE_SUFFIXES:
-            raise Invalid(f"Format {suffix or filename} tidak didukung")
+            raise Invalid(f"The format {suffix or filename} is not supported")
         kind: Literal["image", "video"] = "video" if suffix in VIDEO_SUFFIXES else "image"
         asset_id = _id("ast")
         path = self.dir / f"{asset_id}{suffix}"
@@ -383,7 +383,7 @@ class MockService:
                     width, height = image.size
             except OSError:
                 path.unlink()
-                raise Invalid(f"{filename} bukan gambar yang bisa dibaca") from None
+                raise Invalid(f"{filename} is not a readable image") from None
         asset = s.Asset(
             id=asset_id, project_id=project_id, filename=filename, kind=kind, size_bytes=path.stat().st_size,
             width=width, height=height, duration_s=12.0 if kind == "video" else None, created_at=_now(),
@@ -404,16 +404,16 @@ class MockService:
         with self.lock:
             pending = [a for a in self.list_assets(project_id) if a.frame_count == 0]
             if not pending:
-                raise Conflict("Tidak ada file baru untuk diekstrak")
+                raise Conflict("There are no new files to extract")
 
             def work(ctx: JobContext) -> None:
-                self._steps(ctx, 4, 0.4, "Mengekstrak")
+                self._steps(ctx, 4, 0.4, "Extracting")
                 for asset in pending:
                     self._extract(
                         asset, min(int((asset.duration_s or 0) * body.fps), body.max_frames_per_asset), body.fps
                     )
 
-            return self._enqueue(project_id, s.JobKind.extract, work, "Menunggu giliran")
+            return self._enqueue(project_id, s.JobKind.extract, work, "Waiting in the queue")
 
     def _extract(self, asset: s.Asset, count: int, fps: float) -> None:
         """Videos become drawn scenes; uploaded images are used as they are."""
@@ -500,7 +500,7 @@ class MockService:
 
     def _check_class_name(self, project_id: str, name: str, ignore: str | None = None) -> None:
         if any(c.name.lower() == name.lower() and c.id != ignore for c in self._project_classes(project_id)):
-            raise Conflict(f"Class {name} sudah ada")
+            raise Conflict(f"The class {name} already exists")
 
     def create_class(self, project_id: str, body: s.ClassCreate) -> s.LabelClass:
         with self.lock:
@@ -541,16 +541,16 @@ class MockService:
         with self.lock:
             frame = self.get_frame(frame_id)
             if body.revision != frame.revision:
-                raise Conflict("Frame ini sudah berubah. Muat ulang sebelum menyimpan.")
+                raise Conflict("This frame has changed. Reload it before saving.")
             known = {c.id for c in self._project_classes(frame.project_id)}
             before = {b.id: b for b in self.boxes[frame_id]}
             boxes = []
             for item in body.items:
                 if item.class_id not in known:
-                    raise Invalid("Class tidak ada di project ini")
+                    raise Invalid("That class is not in this project")
                 x, y, w, h = item.bbox
                 if x < -0.5 or y < -0.5 or x + w > frame.width + 0.5 or y + h > frame.height + 0.5:
-                    raise Invalid("Kotak keluar dari batas gambar")
+                    raise Invalid("A box is outside the image")
                 boxes.append(self._merge(before.get(item.id or ""), item))
             by_engine = frame.status not in (s.FrameStatus.unlabeled, s.FrameStatus.labeled)
             self._set_boxes(frame, boxes, s.FrameStatus.reviewed if by_engine else s.FrameStatus.labeled)
@@ -571,7 +571,7 @@ class MockService:
         self.get_project(project_id)
         path = self.dir / f"{project_id}-{fmt}.zip"
         with zipfile.ZipFile(path, "w") as archive:
-            archive.writestr("README.txt", f"Contoh export {fmt} dari server mock. Isinya belum dataset sungguhan.\n")
+            archive.writestr("README.txt", f"Sample {fmt} export from the mock server. It is not a real dataset yet.\n")
         return path
 
     # ------------------------------------------------------------------ auto-label & review
@@ -582,7 +582,7 @@ class MockService:
             classes = [c for c in self._project_classes(project_id) if body.class_ids is None or c.id in body.class_ids]
             seeds = [f for f in self._project_frames(project_id) if f.is_seed and f.status in HUMAN_DONE]
             if not classes or not seeds:
-                raise Conflict("Butuh minimal satu class dan satu seed yang sudah dilabel")
+                raise Conflict("Calibration needs at least one class and one labeled seed frame")
             samples = [Seed(self._ref(f), [(b.class_id, tuple(b.bbox)) for b in self.boxes[f.id]]) for f in seeds]
 
             def work(ctx: JobContext) -> str:
@@ -596,13 +596,13 @@ class MockService:
                 self.calibrations[calibration.id] = calibration
                 return calibration.id
 
-            return self._enqueue(project_id, s.JobKind.calibrate, work, "Menunggu giliran")
+            return self._enqueue(project_id, s.JobKind.calibrate, work, "Waiting in the queue")
 
     def latest_calibration(self, project_id: str) -> s.Calibration:
         self.get_project(project_id)
         mine = [c for c in self.calibrations.values() if c.project_id == project_id]
         if not mine:
-            raise NotFound("Kalibrasi belum pernah dijalankan")
+            raise NotFound("No calibration has been run yet")
         return mine[-1]
 
     def start_autolabel(self, project_id: str, body: s.AutoLabelRequest) -> s.Job:
@@ -610,19 +610,19 @@ class MockService:
             self.get_project(project_id)
             if body.engine == s.AutoLabelEngine.zero_shot:
                 if not body.calibration_id:
-                    raise Invalid("calibration_id wajib untuk zero_shot")
-                chosen = self._get(self.calibrations, body.calibration_id, "Kalibrasi").classes
+                    raise Invalid("calibration_id is required for zero_shot")
+                chosen = self._get(self.calibrations, body.calibration_id, "Calibration").classes
                 prompts = {c.class_id: c.prompt for c in chosen if c.class_id in self.classes}
                 limits = {c.class_id: c.threshold for c in chosen} | body.thresholds
             else:
                 if not any(f.status in HUMAN_DONE for f in self._project_frames(project_id)):
-                    raise Conflict("Loop butuh frame yang sudah dilabel atau direview")
+                    raise Conflict("The active loop needs frames you have labeled or reviewed")
                 prompts = {c.id: (c.prompts or [c.name])[0] for c in self._project_classes(project_id)}
                 limits = {class_id: 0.4 for class_id in prompts} | body.thresholds
             wanted = {s.FrameStatus.unlabeled} | ({s.FrameStatus.auto} if body.relabel_auto else set())
             frames = [f for f in self._project_frames(project_id) if f.status in wanted]
             if not frames:
-                raise Conflict("Tidak ada frame yang perlu dilabel")
+                raise Conflict("There are no frames left to label")
 
             def work(ctx: JobContext) -> None:
                 labeler = MockAutoLabeler(0.15 * self.speed)
@@ -642,15 +642,15 @@ class MockService:
                     with self.lock:
                         if frame.status in wanted:  # a person may have labeled it meanwhile
                             self._set_boxes(frame, boxes, s.FrameStatus.auto)
-                    ctx.progress(i / len(frames), f"Melabel {i}/{len(frames)}")
+                    ctx.progress(i / len(frames), f"Frame {i} of {len(frames)}")
 
-            return self._enqueue(project_id, s.JobKind.autolabel, work, "Menunggu giliran")
+            return self._enqueue(project_id, s.JobKind.autolabel, work, "Waiting in the queue")
 
     def review_frame(self, frame_id: str, body: s.ReviewRequest) -> s.Frame:
         with self.lock:
             frame = self.get_frame(frame_id)
             if frame.status in (s.FrameStatus.unlabeled, s.FrameStatus.labeled):
-                raise Conflict("Hanya frame hasil auto-label yang bisa direview")
+                raise Conflict("Only auto-labeled frames can be reviewed")
             target = {"accept": s.FrameStatus.reviewed, "reject": s.FrameStatus.rejected, "reopen": s.FrameStatus.auto}
             frame.status = target[body.action]
             return frame
@@ -683,16 +683,16 @@ class MockService:
         self.get_project(project_id)
         spec = self.specs[project_id]
         if spec.deploy_target in (s.DeployTarget.edge, s.DeployTarget.cpu) or spec.priority == s.Priority.speed:
-            model, reason = "rfdetr-nano", "Target Anda mengutamakan kecepatan."
+            model, reason = "rfdetr-nano", "Your answers put speed first."
         elif spec.priority == s.Priority.accuracy:
-            model, reason = "rfdetr-medium", "Anda mengutamakan akurasi."
+            model, reason = "rfdetr-medium", "Your answers put accuracy first."
         else:
-            model, reason = "rfdetr-small", "Seimbang antara kecepatan dan akurasi."
+            model, reason = "rfdetr-small", "A balance of speed and accuracy."
         frames = self._trainable(project_id)
         return s.TrainingOptions(
             models=MODELS, recommended_model_id=model, reason=reason, defaults=s.TrainConfig(model_id=model),
             trainable_frames=frames,
-            warnings=["Kurang dari 100 frame siap latih. Hasil mungkin belum stabil."] if frames < 100 else [],
+            warnings=["Fewer than 100 frames are ready. Scores may not be stable yet."] if frames < 100 else [],
         )  # fmt: skip
 
     def create_run(self, project_id: str, body: s.RunCreate) -> s.ModelRun:
@@ -700,10 +700,10 @@ class MockService:
             self.get_project(project_id)
             model = next((m for m in MODELS if m.id == body.config.model_id), None)
             if model is None:
-                raise Invalid(f"Model {body.config.model_id} tidak dikenal")
+                raise Invalid(f"Unknown model {body.config.model_id}")
             total = self._trainable(project_id, body.config.include_auto_above)
             if total < 3:
-                raise Conflict("Butuh minimal 3 frame berlabel atau sudah direview")
+                raise Conflict("Training needs at least 3 labeled or reviewed frames")
             split = body.config.split
             val, test = max(1, round(total * split.val)), round(total * split.test)
             number = sum(r.project_id == project_id for r in self.runs.values()) + 1
@@ -714,7 +714,7 @@ class MockService:
             )  # fmt: skip
             self.runs[run.id], self.metrics[run.id] = run, []
             run.job_id = self._enqueue(
-                project_id, s.JobKind.train, lambda ctx: self._train(run, ctx), "Menunggu GPU"
+                project_id, s.JobKind.train, lambda ctx: self._train(run, ctx), "Waiting for the GPU"
             ).id
             return self.get_run(run.id)
 
@@ -734,7 +734,7 @@ class MockService:
             )  # fmt: skip
             self.metrics[run.id].append(metric)
             ctx.metric(metric)
-            ctx.progress(epoch / epochs, f"Epoch {epoch}/{epochs}")
+            ctx.progress(epoch / epochs, f"Epoch {epoch} of {epochs}")
         best = max(self.metrics[run.id], key=lambda m: m.map50_95 or 0)
         run.map50, run.map50_95 = best.map50, best.map50_95
         return run.id
@@ -755,7 +755,7 @@ class MockService:
     def _finished_run(self, run_id: str) -> s.ModelRun:
         run = self.get_run(run_id)
         if run.status != s.JobStatus.succeeded:
-            raise Conflict("Training belum selesai dengan sukses")
+            raise Conflict("This training run has not finished successfully")
         return run
 
     def run_report(self, run_id: str) -> s.RunReport:
@@ -818,7 +818,7 @@ class MockService:
 
     def run_artifact(self, run_id: str, name: str) -> Path:
         if name not in {a.name for a in self.run_report(run_id).artifacts}:
-            raise NotFound("File tidak ditemukan")
+            raise NotFound("File not found")
         path = self.dir / f"{run_id}-{name}"
         path.write_text("File contoh dari server mock.\n", encoding="utf-8")
         return path
@@ -827,17 +827,17 @@ class MockService:
         run = self._finished_run(run_id)
         suffix = Path(filename).suffix.lower()
         if suffix not in VIDEO_SUFFIXES | IMAGE_SUFFIXES:
-            raise Invalid(f"Format {suffix or filename} tidak didukung")
+            raise Invalid(f"The format {suffix or filename} is not supported")
         prediction_id = _id("prd")
         with (self.dir / f"{prediction_id}{suffix}").open("wb") as out:
             shutil.copyfileobj(content, out)
 
         def work(ctx: JobContext) -> str:
-            self._steps(ctx, 5, 0.4, "Memprediksi")
+            self._steps(ctx, 5, 0.4, "Predicting")
             return prediction_id
 
         with self.lock:
-            job = self._enqueue(run.project_id, s.JobKind.predict, work, "Menunggu GPU")
+            job = self._enqueue(run.project_id, s.JobKind.predict, work, "Waiting for the GPU")
             self.predictions[prediction_id] = s.Prediction(
                 id=prediction_id, run_id=run_id, job_id=job.id, filename=filename,
                 kind="video" if suffix in VIDEO_SUFFIXES else "image", status=job.status,
@@ -846,7 +846,7 @@ class MockService:
             return self._prediction(prediction_id)
 
     def _prediction(self, prediction_id: str) -> s.Prediction:
-        prediction = self._get(self.predictions, prediction_id, "Prediksi")
+        prediction = self._get(self.predictions, prediction_id, "Prediction")
         status = self.jobs[prediction.job_id].status
         url = f"/api/predictions/{prediction_id}/media" if status == s.JobStatus.succeeded else None
         return prediction.model_copy(update={"status": status, "media_url": url})
@@ -859,26 +859,28 @@ class MockService:
         """The mock returns the upload unchanged, without boxes drawn on it."""
         prediction = self._prediction(prediction_id)
         if prediction.status != s.JobStatus.succeeded:
-            raise Conflict("Prediksi belum selesai")
+            raise Conflict("This prediction has not finished")
         return self.dir / f"{prediction_id}{Path(prediction.filename).suffix.lower()}"
 
     # ------------------------------------------------------------------ demo data
 
     def _seed_demo(self) -> None:
         """One empty project, and one that has been through every step."""
-        self.create_project(s.ProjectCreate(name="Project kosong", description="Mulai dari sini"))
-        project = self.create_project(s.ProjectCreate(name="Demo gudang", description="Orang, helm, dan forklift"))
+        self.create_project(s.ProjectCreate(name="Empty project", description="Start here"))
+        project = self.create_project(
+            s.ProjectCreate(name="Warehouse demo", description="People, helmets and forklifts")
+        )
         self.save_spec(
             project.id,
             s.ProjectSpec(
                 goal=s.Goal.ppe,
-                goal_note="Deteksi pekerja tanpa helm di gudang",
+                goal_note="Detect workers without a helmet in the warehouse",
                 lighting=["day", "night"],
                 objects=[s.ObjectSpec(name="person"), s.ObjectSpec(name="helmet")],
                 camera_angle="high_angle",
             ),  # fmt: skip
         )
-        for name, seconds in (("gudang-cam1.mp4", 28.0), ("gudang-cam2.mp4", 20.0)):
+        for name, seconds in (("warehouse-cam1.mp4", 28.0), ("warehouse-cam2.mp4", 20.0)):
             asset = s.Asset(
                 id=_id("ast"), project_id=project.id, filename=name, kind="video", size_bytes=int(seconds * 1_400_000),
                 width=WIDTH, height=HEIGHT, duration_s=seconds, created_at=_now(),

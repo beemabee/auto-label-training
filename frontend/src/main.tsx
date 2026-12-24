@@ -1,10 +1,12 @@
-import { Component, Suspense, useEffect, useState, lazy, type ReactNode } from 'react'
+import { Component, Suspense, useEffect, useState, useSyncExternalStore, lazy, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
-import { HashRouter, Link, Routes, Route, useParams } from 'react-router-dom'
+import { HashRouter, Link, Navigate, Routes, Route, useLocation, useParams } from 'react-router-dom'
 import { QueryClientProvider } from '@tanstack/react-query'
-import { cache, api, path, read, image, useAction, useData, pct, type S, jobs } from './client'
+import '@fontsource-variable/epilogue'
+import { cache, api, path, read, image, useAction, useData, pct, notice, type S, jobs } from './client'
 import { Data, Interview, Auto } from './Prepare'
 import { Train, Results } from './Training'
+import { Check, Empty, Head, Skeleton } from './ui'
 import './style.css'
 const Editor = lazy(() => import('./Editor'))
 class Boundary extends Component<{ children: ReactNode }> {
@@ -14,22 +16,44 @@ class Boundary extends Component<{ children: ReactNode }> {
   }
   render() {
     return this.state.error ? (
-      <p role="alert">
-        {this.state.error} <button onClick={() => location.reload()}>Coba lagi</button>
-      </p>
+      <div className="alert" role="alert">
+        <p>This screen could not load. {this.state.error}</p>
+        <p>
+          <button type="button" onClick={() => location.reload()}>
+            Reload
+          </button>
+        </p>
+      </div>
     ) : (
-      <Suspense fallback={<p role="status">Memuat…</p>}>{this.props.children}</Suspense>
+      <Suspense fallback={<Skeleton />}>{this.props.children}</Suspense>
     )
   }
+}
+function Banner() {
+  const message = useSyncExternalStore(notice.watch, notice.read)
+  const { pathname } = useLocation()
+  useEffect(() => notice.clear(), [pathname])
+  if (!message) return null
+  return (
+    <div className={'banner' + (message.error ? ' error' : '')} role={message.error ? 'alert' : 'status'}>
+      {message.text}
+      <button type="button" onClick={notice.clear}>
+        Dismiss
+      </button>
+    </div>
+  )
 }
 function Projects() {
   const list = useData(['projects'], () => read(api.GET('/api/projects')))
   const { run, busy } = useAction()
   return (
     <>
-      <h1>Project</h1>
+      <Head
+        title="Projects"
+        lead="One project takes a set of images or video and turns it into one object detection model."
+      />
       <form
-        className="row"
+        className="create"
         onSubmit={(e) => {
           e.preventDefault()
           const form = e.currentTarget
@@ -41,63 +65,72 @@ function Projects() {
             })
         }}
       >
-        <input
-          name="name"
-          placeholder="Nama project baru"
-          aria-label="Nama project baru"
-          required
-          maxLength={120}
-        />
+        <label className="field">
+          New project
+          <input name="name" placeholder="Warehouse helmets" autoComplete="off" required maxLength={120} />
+        </label>
         <button className="primary" disabled={busy}>
-          Buat project
+          Create project
         </button>
       </form>
-      {!list.length && <p>Belum ada project.</p>}
-      <div className="cards">
+      {!list.length && (
+        <Empty title="No projects yet">Name your first project above. You add images or video next.</Empty>
+      )}
+      <ul className="ruled">
         {list.map(({ id, name, counts: c, cover_frame_id }) => {
           const completed = (c.labeled || 0) + (c.reviewed || 0)
           return (
-            <article key={id}>
-              <Link to={'/' + id + '/data'}>
-                {cover_frame_id ? (
-                  <img alt="" src={image(cover_frame_id, true)} />
-                ) : (
-                  <div className="blank">Belum ada gambar</div>
-                )}
-                <h2>{name}</h2>
+            <li key={id}>
+              <Link className="thumb" to={'/' + id + '/data'} tabIndex={-1} aria-hidden="true">
+                {cover_frame_id ? <img alt="" src={image(cover_frame_id, true)} /> : 'No images yet'}
               </Link>
-              {completed} dari {c.frames || 0} frame siap train
-              <progress value={completed} max={c.frames || 1} />
-              <button
-                disabled={busy}
-                onClick={() => {
-                  const next = prompt('Nama project', name)?.trim()
-                  if (next)
-                    run(() =>
-                      read(
-                        api.PATCH('/api/projects/{project_id}', {
-                          params: path(id),
-                          body: { name: next },
-                        }),
-                      ),
-                    )
-                }}
-              >
-                Ubah nama
-              </button>
-              <button
-                disabled={busy}
-                onClick={() => {
-                  if (confirm('Hapus project ' + name + ' beserta seluruh datanya?'))
-                    run(() => read(api.DELETE('/api/projects/{project_id}', { params: path(id) })))
-                }}
-              >
-                Hapus
-              </button>
-            </article>
+              <div className="grow">
+                <Link className="name" to={'/' + id + '/data'}>
+                  {name}
+                </Link>
+                <div className="ready">
+                  <progress value={completed} max={c.frames || 1} />
+                  {completed} of {c.frames || 0} frames ready to train
+                </div>
+              </div>
+              <div className="actions">
+                <Link className="btn" to={'/' + id + '/data'}>
+                  Open
+                </Link>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => {
+                    const next = prompt('Project name', name)?.trim()
+                    if (next)
+                      run(() =>
+                        read(
+                          api.PATCH('/api/projects/{project_id}', {
+                            params: path(id),
+                            body: { name: next },
+                          }),
+                        ),
+                      )
+                  }}
+                >
+                  Rename
+                </button>
+                <button
+                  type="button"
+                  className="danger"
+                  disabled={busy}
+                  onClick={() => {
+                    if (confirm('Delete project ' + name + ' and all of its data?'))
+                      run(() => read(api.DELETE('/api/projects/{project_id}', { params: path(id) })))
+                  }}
+                >
+                  Delete
+                </button>
+              </div>
+            </li>
           )
         })}
-      </div>
+      </ul>
     </>
   )
 }
@@ -131,10 +164,13 @@ function Live({ job }: { job: S['Job'] }) {
   }, [job.id, job.project_id])
   const value = event || job
   return (
-    <div className="row">
-      {offline ? 'Koneksi terputus, mencoba lagi…' : value.message || jobs[value.status]}{' '}
-      <progress value={value.progress} /> {pct(value.progress)}
+    <div className="job" role="status">
+      <strong>{work[job.kind] || job.kind}</strong>
+      <span>{offline ? 'Connection lost, retrying' : value.message || jobs[value.status]}</span>
+      <progress value={value.progress} />
+      <span className="num">{pct(value.progress)}</span>
       <button
+        type="button"
         disabled={busy}
         onClick={() =>
           run(() =>
@@ -142,12 +178,29 @@ function Live({ job }: { job: S['Job'] }) {
           )
         }
       >
-        Batal
+        Cancel
       </button>
     </div>
   )
 }
-const stages = ['Data', 'Interview', 'Label', 'Auto-label', 'Review', 'Train', 'Hasil']
+const work: Record<string, string> = {
+  extract: 'Extracting frames',
+  suggest: 'Suggesting classes',
+  calibrate: 'Calibrating',
+  autolabel: 'Auto-labeling',
+  train: 'Training',
+  predict: 'Running the model',
+  export: 'Exporting',
+}
+const steps = [
+  ['data', 'Data'],
+  ['classes', 'Classes'],
+  ['label', 'Label'],
+  ['auto-label', 'Auto-label'],
+  ['review', 'Review'],
+  ['train', 'Train'],
+  ['results', 'Results'],
+]
 function Project() {
   const { id = '', stage } = useParams()
   const params = path(id)
@@ -167,6 +220,7 @@ function Project() {
       }),
     ),
   )
+  const trained = runs.filter((r) => r.status === 'succeeded').length
   const done = [
     !!c.frames,
     !!classes.length,
@@ -174,72 +228,126 @@ function Project() {
     history.some((j) => j.kind === 'autolabel' && j.status === 'succeeded') ||
       !!(c.auto || c.reviewed || c.rejected),
     !c.auto && !!(c.reviewed || c.rejected),
-    runs.some((r) => r.status === 'succeeded'),
-    runs.some((r) => r.status === 'succeeded'),
+    !!trained,
+    !!trained,
   ]
-  const current = stages.findIndex((s) => s.toLowerCase() === stage)
-  const next = stages[done.indexOf(false)]
+  const some = (n = 0, word = '') => n + ' ' + word + (n === 1 ? '' : 's')
+  const hints = [
+    some(c.frames, 'frame'),
+    some(classes.length, 'class').replace('classs', 'classes'),
+    c.seeds ? c.seeds - seeds.total + ' of ' + some(c.seeds, 'seed') : 'No seeds yet',
+    (c.unlabeled || 0) + ' unlabeled',
+    (c.auto || 0) + ' to review',
+    some(runs.length, 'run'),
+    trained ? trained + ' trained' : 'No model yet',
+  ]
+  const current = steps.findIndex(([slug]) => slug === stage)
+  const next = steps[done.indexOf(false)]
+  const active = history.filter((j) => ['queued', 'running'].includes(j.status))
   const props = { id, classes }
   return (
     <>
-      <header>
-        <div className="row">
-          <strong>{p.name}</strong>
-          <small>
-            {c.frames} frame · {classes.length} class
-          </small>
-          {next ? (
-            <Link to={'/' + id + '/' + next.toLowerCase()}>Lanjut ke {next} →</Link>
-          ) : (
-            'Semua tahap selesai'
-          )}
-        </div>
-        <nav>
-          {stages.map((s, i) => (
-            <Link
-              key={s}
-              aria-current={current === i ? 'step' : undefined}
-              to={'/' + id + '/' + s.toLowerCase()}
-            >
-              <span aria-label={done[i] ? 'Selesai' : 'Belum selesai'}>{done[i] ? '✓' : i + 1}</span> {s}
+      <div className="top">
+        <header className="bar">
+          <div>
+            <Link className="brand" to="/" aria-label="AL&T, all projects">
+              AL&T
             </Link>
-          ))}
+            <div className="crumb">
+              <strong>{p.name}</strong>
+            </div>
+            <span className="push muted">{next ? '' : 'Every step is done'}</span>
+            {next && next[0] !== stage && (
+              <Link className="btn" to={'/' + id + '/' + next[0]}>
+                Continue to {next[1]}
+              </Link>
+            )}
+          </div>
+        </header>
+        <nav className="rail" aria-label="Steps">
+          <ol>
+            {steps.map(([slug, label], i) => (
+              <li key={slug}>
+                <Link aria-current={current === i ? 'step' : undefined} to={'/' + id + '/' + slug}>
+                  <span className={'mark' + (done[i] ? ' done' : '')}>
+                    {done[i] ? <Check /> : i + 1}
+                    <span className="visually-hidden">{done[i] ? 'Done' : 'Not done'}</span>
+                  </span>
+                  <span>
+                    <b>{label}</b>
+                    <small>{hints[i]}</small>
+                  </span>
+                </Link>
+              </li>
+            ))}
+          </ol>
         </nav>
-        {history
-          .filter((j) => ['queued', 'running'].includes(j.status))
-          .map((job) => (
-            <Live key={job.id} job={job} />
-          ))}
-        {history[0]?.status === 'failed' && <p role="alert">{history[0].error || history[0].message}</p>}
-      </header>
-      <Boundary key={id + stage}>
-        {[
-          <Data {...props} />,
-          <Interview {...props} />,
-          <Editor {...props} />,
-          <Auto {...props} counts={c} />,
-          <Editor {...props} review />,
-          <Train {...props} />,
-          <Results {...props} runs={runs} />,
-        ][current] || 'Tahap tidak ditemukan'}
-      </Boundary>
+        {active.length > 0 && (
+          <div className="jobs">
+            {active.map((job) => (
+              <Live key={job.id} job={job} />
+            ))}
+          </div>
+        )}
+      </div>
+      <main className="page">
+        <Banner />
+        {history[0]?.status === 'failed' && (
+          <div className="alert" role="alert">
+            The last job failed. {history[0].error || history[0].message}
+          </div>
+        )}
+        <Boundary key={id + stage}>
+          {[
+            <Data {...props} />,
+            <Interview {...props} />,
+            <Editor {...props} />,
+            <Auto {...props} counts={c} />,
+            <Editor {...props} review />,
+            <Train {...props} />,
+            <Results {...props} runs={runs} />,
+          ][current] || <Empty title="This step does not exist">Pick a step from the rail above.</Empty>}
+        </Boundary>
+      </main>
     </>
   )
+}
+function Home() {
+  return (
+    <>
+      <header className="bar">
+        <div>
+          <Link className="brand" to="/" aria-label="AL&T, all projects">
+            AL&T
+          </Link>
+          <span className="muted">Auto Label & Training</span>
+        </div>
+      </header>
+      <main className="page">
+        <Banner />
+        <Boundary>
+          <Projects />
+        </Boundary>
+      </main>
+    </>
+  )
+}
+// Older links used Indonesian step names.
+function Moved({ to }: { to: string }) {
+  const { id = '' } = useParams()
+  return <Navigate replace to={'/' + id + '/' + to + useLocation().search} />
 }
 createRoot(document.getElementById('root')!).render(
   <QueryClientProvider client={cache}>
     <HashRouter>
-      <main>
-        <Link className="brand" to="/">
-          AL&T　/　Project
-        </Link>
-        <Boundary>
-          <Routes>
-            <Route path="/" element={<Projects />} />
-            <Route path="/:id/:stage" element={<Project />} />
-          </Routes>
-        </Boundary>
-      </main>
+      <Boundary>
+        <Routes>
+          <Route path="/" element={<Home />} />
+          <Route path="/:id/interview" element={<Moved to="classes" />} />
+          <Route path="/:id/hasil" element={<Moved to="results" />} />
+          <Route path="/:id/:stage" element={<Project />} />
+        </Routes>
+      </Boundary>
     </HashRouter>
   </QueryClientProvider>,
 )

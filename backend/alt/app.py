@@ -49,4 +49,4 @@ def build_service(settings: Settings) -> Service:
         from .mock_service import MockService
 
         return MockService()
-    raise SystemExit(f"ALT_MODE={settings.mode} belum tersedia. Fase 0 hanya menyediakan ALT_MODE=mock.")
+    raise SystemExit(f"ALT_MODE={settings.mode} is not available yet. Only ALT_MODE=mock works for now.")
