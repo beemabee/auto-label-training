@@ -323,15 +323,23 @@ function Report({ run_id, classes }: { run_id: string; classes: Props['classes']
       <h2>
         Evaluasi pada data {report.evaluated_on} · Epoch terbaik {report.best_epoch}
       </h2>
-      <p>
-        mAP50 {pct(report.map50)}　mAP50–95 {pct(report.map50_95)}　Precision {pct(report.precision)}
-        　Recall {pct(report.recall)}
-      </p>
-      {report.artifacts.map((a) => (
-        <a key={a.name} href={a.url} download>
-          ↓ {a.name} ({Math.ceil(a.size_bytes / 1024)} KB)　
-        </a>
-      ))}
+      <div className="row">
+        <span>mAP50 {pct(report.map50)}</span>
+        <span>mAP50–95 {pct(report.map50_95)}</span>
+        <span>Precision {pct(report.precision)}</span>
+        <span>Recall {pct(report.recall)}</span>
+      </div>
+      <div className="row">
+        {report.artifacts.map((a) => (
+          <a key={a.name} href={a.url} download>
+            ↓ {a.name} (
+            {a.size_bytes > 0 && a.size_bytes < 10000
+              ? '< 0,01'
+              : (a.size_bytes / 1e6).toLocaleString('id-ID', { maximumFractionDigits: 2 })}{' '}
+            MB)
+          </a>
+        ))}
+      </div>
       <h2>Coba model</h2>
       <label>
         Gambar atau video baru{' '}
