@@ -8,11 +8,12 @@ dengan satu tombol. Berjalan di satu PC Windows dengan GPU NVIDIA.
 | Tahap | Status |
 |---|---|
 | Fase 0: kontrak API, skema database, interface engine, server mock | Selesai |
-| Fase 1: backend sungguhan dan frontend | Frontend dikerjakan, backend belum |
+| Fase 1a: frontend | Selesai, diuji di Chrome dengan server mock |
+| Fase 1b: backend sungguhan | Belum |
 | Fase 2: engine auto-label dan training, di PC GPU | Belum |
 | Fase 3: active loop dan tes end-to-end | Belum |
 
-Saat ini yang bisa dijalankan adalah **server mock**: semua endpoint hidup dengan data contoh, tetapi belum ada
+Saat ini yang bisa dijalankan adalah antarmuka lengkap di atas **server mock** dengan data contoh. Belum ada
 ekstraksi video, AI, atau training sungguhan.
 
 ## Mulai
