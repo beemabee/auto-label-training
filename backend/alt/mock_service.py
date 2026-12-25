@@ -23,63 +23,13 @@ from PIL import Image
 
 from . import schemas as s
 from .calibration import Seed, calibrate
+from .catalog import COLORS, IMAGE_SUFFIXES, MODELS, VIDEO_SUFFIXES, recommend_model
 from .engines import ImageRef, JobCanceled, JobContext
 from .mock_engines import HEIGHT, WIDTH, MockAutoLabeler, draw_scene, read_truth
+from .rules import HUMAN_DONE, check_saved_items, clean_detections
 from .service import Conflict, Invalid, NotFound
 
-COLORS = ["#e4572e", "#2e86ab", "#f2b134", "#5fad56", "#9b5de5", "#00a6a6", "#d81159", "#8f6f4e"]
-VIDEO_SUFFIXES = {".mp4", ".avi", ".mov", ".mkv", ".m4v", ".webm"}
-IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
-HUMAN_DONE = {s.FrameStatus.labeled, s.FrameStatus.reviewed}
 FINISHED = {s.JobStatus.succeeded, s.JobStatus.failed, s.JobStatus.canceled}
-
-MODELS = [
-    s.ModelOption(
-        id="rfdetr-nano", family="rfdetr", label="RF-DETR Nano", size="nano", license="Apache-2.0", note="Fastest"
-    ),
-    s.ModelOption(id="rfdetr-small", family="rfdetr", label="RF-DETR Small", size="small", license="Apache-2.0"),
-    s.ModelOption(id="rfdetr-medium", family="rfdetr", label="RF-DETR Medium", size="medium", license="Apache-2.0"),
-    s.ModelOption(
-        id="rfdetr-large",
-        family="rfdetr",
-        label="RF-DETR Large",
-        size="large",
-        license="Apache-2.0",
-        note="Most accurate",
-    ),
-    s.ModelOption(
-        id="yolo26n",
-        family="yolo",
-        label="YOLO26 Nano",
-        size="nano",
-        license="AGPL-3.0",
-        note="Check the licence before use",
-    ),
-    s.ModelOption(
-        id="yolo26s",
-        family="yolo",
-        label="YOLO26 Small",
-        size="small",
-        license="AGPL-3.0",
-        note="Check the licence before use",
-    ),
-    s.ModelOption(
-        id="yolo26m",
-        family="yolo",
-        label="YOLO26 Medium",
-        size="medium",
-        license="AGPL-3.0",
-        note="Check the licence before use",
-    ),
-    s.ModelOption(
-        id="fasterrcnn-r50",
-        family="fasterrcnn",
-        label="Faster R-CNN R50",
-        size="medium",
-        license="BSD-3-Clause",
-        note="Classic CNN, for comparison",
-    ),
-]
 
 
 def _now() -> datetime:
@@ -117,6 +67,10 @@ class MockService:
         threading.Thread(target=self._work, daemon=True).start()
         if demo:
             self._seed_demo()
+
+    def close(self) -> None:
+        """Uploads must not stay behind in the temp folder after the demo stops."""
+        shutil.rmtree(self.dir, ignore_errors=True)
 
     # ------------------------------------------------------------------ helpers
 
@@ -235,8 +189,11 @@ class MockService:
             return job
 
     def job_events(self, job_id: str, after_seq: int) -> list[s.JobEvent]:
-        self.get_job(job_id)
-        return self.events[job_id][after_seq:]
+        if after_seq < 0:
+            raise Invalid("after_seq cannot be negative")
+        job, log = self.get_job(job_id), self.events[job_id]
+        # Repeat `end` to a client that already has it: the stream only closes after sending one.
+        return log[after_seq:] or (log[-1:] if job.status in FINISHED else [])
 
     # ------------------------------------------------------------------ system & projects
 
@@ -545,14 +502,8 @@ class MockService:
                 raise Conflict("This frame has changed. Reload it before saving.")
             known = {c.id for c in self._project_classes(frame.project_id)}
             before = {b.id: b for b in self.boxes[frame_id]}
-            boxes = []
-            for item in body.items:
-                if item.class_id not in known:
-                    raise Invalid("That class is not in this project")
-                x, y, w, h = item.bbox
-                if x < -0.5 or y < -0.5 or x + w > frame.width + 0.5 or y + h > frame.height + 0.5:
-                    raise Invalid("A box is outside the image")
-                boxes.append(self._merge(before.get(item.id or ""), item))
+            items = check_saved_items(body.items, frame.width, frame.height, known)
+            boxes = [self._merge(before.get(item.id or ""), item) for item in items]
             self.human_edited.add(frame_id)
             by_engine = frame.status not in (s.FrameStatus.unlabeled, s.FrameStatus.labeled)
             self._set_boxes(frame, boxes, s.FrameStatus.reviewed if by_engine else s.FrameStatus.labeled)
@@ -652,11 +603,11 @@ class MockService:
                             s.Annotation(
                                 id=_id("box"),
                                 class_id=d.class_id,
-                                bbox=_clip(d.box, frame),
+                                bbox=[round(v, 1) for v in d.box],
                                 source=s.AnnotationSource.auto,
                                 score=d.score,
                             )  # fmt: skip
-                            for d in result.detections
+                            for d in clean_detections(result.detections, frame.width, frame.height)
                             if d.score >= limits[d.class_id] and d.class_id in self.classes  # deleted meanwhile
                         ]
                         if frame.id in self.frames and open_to_engine(frame):  # a person may have got there first
@@ -700,15 +651,7 @@ class MockService:
 
     def training_options(self, project_id: str) -> s.TrainingOptions:
         self.get_project(project_id)
-        spec = self.specs[project_id]
-        if spec.deploy_target in (s.DeployTarget.edge, s.DeployTarget.cpu):
-            model, reason = "rfdetr-nano", "The model will run on an edge device or a CPU, so the smallest one fits."
-        elif spec.priority == s.Priority.speed:
-            model, reason = "rfdetr-nano", "Your answers put speed first."
-        elif spec.priority == s.Priority.accuracy:
-            model, reason = "rfdetr-medium", "Your answers put accuracy first."
-        else:
-            model, reason = "rfdetr-small", "A balance of speed and accuracy."
+        model, reason = recommend_model(self.specs[project_id])
         frames = self._trainable(project_id)
         return s.TrainingOptions(
             models=MODELS, recommended_model_id=model, reason=reason, defaults=s.TrainConfig(model_id=model),

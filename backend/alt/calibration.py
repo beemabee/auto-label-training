@@ -9,6 +9,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 from .engines import AutoLabeler, Box, Detection, ImageRef, JobContext
+from .rules import clean_detections
 from .schemas import ClassCalibration
 
 IOU_MATCH = 0.5
@@ -63,28 +64,47 @@ def best_threshold(truth: Mapping[str, list[Box]], detections: Mapping[str, list
 
 
 def calibrate(
-    labeler: AutoLabeler, seeds: Sequence[Seed], prompts: Mapping[str, Sequence[str]], ctx: JobContext
+    labeler: AutoLabeler,
+    seeds: Sequence[Seed],
+    prompts: Mapping[str, Sequence[str]],
+    ctx: JobContext,
+    min_object_px: int = 1,
 ) -> list[ClassCalibration]:
-    """Try each class's candidate prompts (class_id -> prompts, best guess first) and keep the best."""
+    """Try each class's candidate prompts (class_id -> prompts, best guess first) and keep the best.
+
+    A detector that reads all prompts as one text scores them differently in other company. So the winners are
+    measured once more together, exactly as auto-label will run them, and those are the numbers returned.
+    """
     truth = {
         class_id: {seed.image.id: [box for cid, box in seed.boxes if cid == class_id] for seed in seeds}
         for class_id in prompts
     }
+
+    def measure(tried: Mapping[str, str]) -> dict[str, _Best]:
+        found: dict[str, dict[str, list[Detection]]] = {class_id: {} for class_id in tried}
+        results = labeler.detect([seed.image for seed in seeds], tried, MIN_SCORE, ctx)
+        for seed, result in zip(seeds, results, strict=True):
+            for d in clean_detections(result.detections, seed.image.width, seed.image.height, min_object_px):
+                found[d.class_id].setdefault(result.image_id, []).append(d)
+        return {class_id: best_threshold(truth[class_id], found[class_id]) for class_id in tried}
+
     best: dict[str, tuple[str, _Best]] = {}
     rounds = max((len(options) for options in prompts.values()), default=0)
     for i in range(rounds):
         ctx.check()
-        ctx.progress(i / rounds, f"Menguji prompt {i + 1} dari {rounds}")
+        ctx.progress(i / (rounds + 1), f"Trying prompt {i + 1} of {rounds}")
         tried = {class_id: options[i] for class_id, options in prompts.items() if i < len(options)}
-        found: dict[str, dict[str, list[Detection]]] = {class_id: {} for class_id in tried}
-        for result in labeler.detect([seed.image for seed in seeds], tried, MIN_SCORE, ctx):
-            for detection in result.detections:
-                found[detection.class_id].setdefault(result.image_id, []).append(detection)
-        for class_id, prompt in tried.items():
-            score = best_threshold(truth[class_id], found[class_id])
+        for class_id, score in measure(tried).items():
             if class_id not in best or score.f1 > best[class_id][1].f1:
-                best[class_id] = (prompt, score)
-    return [_summary(class_id, *best[class_id], truth[class_id]) for class_id in best]
+                best[class_id] = (tried[class_id], score)
+    winners = {class_id: prompt for class_id, (prompt, _) in best.items()}
+    if rounds > 1:
+        ctx.check()
+        ctx.progress(rounds / (rounds + 1), "Checking the best prompts together")
+        final = measure(winners)
+    else:
+        final = {class_id: score for class_id, (_, score) in best.items()}
+    return [_summary(class_id, prompt, final[class_id], truth[class_id]) for class_id, prompt in winners.items()]
 
 
 def _summary(class_id: str, prompt: str, score: _Best, truth: Mapping[str, list[Box]]) -> ClassCalibration:

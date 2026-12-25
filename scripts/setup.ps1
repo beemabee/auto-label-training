@@ -18,9 +18,10 @@ function Invoke-Step([string]$Name, [scriptblock]$Command) {
 
 # Returns the version a Python command reports, or $null when it is missing or broken.
 # The try/catch matters: Windows ships a `python` stub that only prints a Store advert.
+# A 32-bit Python counts as missing, because NumPy and PyTorch have no packages for it.
 function Get-PythonVersion([string]$Exe, [string[]]$Before) {
     try {
-        $out = & $Exe @Before -c "import sys; print('%d.%d.%d' % sys.version_info[:3])" 2>$null
+        $out = & $Exe @Before -c "import sys; assert sys.maxsize > 2**32; print('%d.%d.%d' % sys.version_info[:3])" 2>$null
         if ($LASTEXITCODE -eq 0 -and $out) { return [version]("$out".Trim()) }
     }
     catch { }
@@ -60,7 +61,7 @@ Write-Host "== Check what is installed"
 if (Test-Path $VenvPython) {
     $existing = Get-PythonVersion $VenvPython @()
     if (-not $existing -or $existing -lt $MinPython) {
-        throw "The .venv folder uses Python $existing, but AL&T needs $MinPython or newer. Delete the .venv folder and run this script again."
+        throw "The .venv folder uses Python $existing, but AL&T needs 64-bit Python $MinPython or newer. Delete the .venv folder and run this script again."
     }
     Write-Host "Using the existing .venv (Python $existing)"
 }
@@ -75,7 +76,7 @@ Assert-Node
 if (-not (Test-Path $VenvPython)) {
     Invoke-Step "Create the Python environment in .venv" { & $python.Exe @($python.Before) -m venv .venv }
 }
-Invoke-Step "Install the backend" { & $VenvPython -m pip install --disable-pip-version-check -e "./backend[dev]" }
+Invoke-Step "Install the backend" { & $VenvPython -m pip install --disable-pip-version-check -c backend/constraints.txt -e "./backend[dev]" }
 
 Push-Location frontend
 try {

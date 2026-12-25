@@ -14,6 +14,9 @@ dependencies = [
   "python-multipart>=0.0.9",
   "sqlalchemy>=2.0.36",
   "pillow>=11",
+  "numpy>=2",
+  "opencv-python-headless>=4.10",  # video decoding; brings its own FFmpeg
+  "psutil>=6",  # stopping a job together with the processes it started
 ]
 
 [project.optional-dependencies]
