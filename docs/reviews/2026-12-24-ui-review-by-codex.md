@@ -1,0 +1,41 @@
+# Tinjauan AL&T · redesign-english · bf3ca7d
+
+Dibandingkan dengan 95721a7. Lokasi berkas TSX, TS dan CSS relatif terhadap frontend/src, berkas Python terhadap backend/alt. Temuan mencakup masalah yang masih ada dan perubahan perilaku. Hanya temuan banner yang secara khusus saya kaitkan dengan penggantian dialog lama.
+
+## P1 · Menghambat atau menyesatkan
+
+1. **Review — Save langsung menyetujui frame.** Editor.tsx:69,275–301,512–526 dan mock_service.py:555–556. Petunjuk meminta pengguna memperbaiki kotak lalu memilih Accept atau Reject. Keduanya terkunci sampai Save, padahal Save sendiri mengubah status menjadi Approved, bahkan dari Rejected. Antrean bergeser setelah pembaruan. Pengguna yang mengikuti petunjuk bisa menolak frame berikutnya. Panah saat ada perubahan juga menyimpan. Ganti tindakan menjadi “Save and approve”, jelaskan efek panah, dan sediakan “Discard changes and reject” dengan konfirmasi. Tampilkan nomor frame yang baru disetujui. Diperiksa lewat demo, tangkapan layar dan penelusuran PUT.
+
+2. **Data, Results — keluaran simulasi tampak asli.** main.tsx:250–266,315–325, Prepare.tsx:258–265, Training.tsx:447–489, mock_service.py:244,574,795,823,859. Tidak ada penanda mode di header. “Download” menawarkan best.pt berukuran 121 MB padahal isinya teks “File contoh dari server mock.” Ini juga sisa bahasa Indonesia. Ekspor hanya contoh dan “Try the model” mengembalikan unggahan asli. Pengguna bisa mengira model gagal mendeteksi objek atau mencoba memasang bobot palsu. Gunakan mode dari health untuk memberi penanda demo permanen, jelaskan data hilang saat restart, tandai skor simulasi dan nonaktifkan atau ganti nama unduhan serta prediksi contoh. Terjemahkan isi berkas. Diperiksa lewat layar dan kode mock.
+
+3. **Label, Auto-label — seed yang belum dikerjakan bisa dihitung selesai.** main.tsx:216–239, Prepare.tsx:672–675,735–757, mock_service.py:618–624,642–644. Setelah satu seed disimpan, active loop dapat dijalankan. Semua frame unlabeled termasuk sisa seed menjadi sasaran. Saat status berubah menjadi auto, penghitung hanya mencari seed unlabeled sehingga Label dapat menunjukkan 12 of 12 walau baru satu dilabel manusia. Kecualikan seed tertunda dari pekerjaan mesin atau cegah peluncuran sampai selesai. Hitung kemajuan dari seed yang benar-benar dilabel atau disetujui manusia. Diperiksa lewat kueri, syarat dan perubahan status di kode.
+
+4. **Train — tombol utama aktif dengan nol contoh.** Training.tsx:64–80,193 dan mock_service.py:691–706. Empty project hanya memperingatkan skor kurang stabil di bawah 100 frame. “Start training” pasti gagal untuk konfigurasi standar dengan kurang dari tiga frame. Tampilkan “Label or approve at least 3 frames to train” dengan jumlah yang masih diperlukan dan tautan Label atau Review. Periksa kelayakan konfigurasi lanjutan secara terpisah karena dapat menyertakan frame otomatis. Diperiksa lewat demo kosong dan kode.
+
+5. **Classes, Train, Results — kesalahan dapat muncul di luar layar.** client.ts:68–76, main.tsx:32–44,293–295, style.css:476–488, Training.tsx:193,469–472. Setelah menggulir ke formulir lanjutan atau unggahan prediksi, kegagalan mengganti alert lama dengan banner di awal halaman, tanpa pemindahan fokus atau gulir. Tombol kembali aktif seolah klik diabaikan. Aksi berikutnya menghapus pesan. Letakkan kesalahan dekat pemicu atau tampilkan banner tepat di bawah navigasi yang tetap terlihat. Pertahankan role alert. Diperiksa lewat diff, CSS dan posisi formulir pada tangkapan layar.
+
+## P2 · Membingungkan
+
+6. **Data hingga Review — Continue dapat menunjuk tahap yang sudah tidak relevan.** main.tsx:224–245,259–264, Prepare.tsx:201–204. Satu ekstraksi lama menandai Data selesai walau ada unggahan baru. Satu auto-label lama menandai Auto-label selesai walau ada frame baru. Sebaliknya, jika semua frame dilabel manual, Continue dapat mengarah ke Auto-label dengan nol target dan tombol terkunci. Pisahkan riwayat dari pekerjaan tersisa, tampilkan file baru yang perlu diekstrak dan lewati tahap otomatis serta Review bila tidak ada sasaran. Diperiksa lewat kondisi kode dan indikator demo.
+
+7. **Label, Review, Auto-label — tindakan tersedia sebelum prasyarat terpenuhi.** Editor.tsx:90–121,140–160, Prepare.tsx:646–655,709–715,753–757, mock_service.py:583–585,618–619. Empty project menawarkan “Pick seeds for me”, “Accept all”, “Retrain from my corrections” dan “Run calibration”. Review meminta kelas agar bisa menggambar meski tujuannya memeriksa hasil. Tampilkan satu langkah relevan sesuai kondisi, mulai dari ekstraksi, lalu kelas, seed dan hasil otomatis. Sembunyikan tindakan tanpa sasaran. Ganti “Retrain from my corrections” dengan “Set up auto-labeling from corrections” karena tautan baru membuka pengaturan. Diperiksa lewat demo kosong dan kode.
+
+8. **Auto-label — ambang kalibrasi memengaruhi kedua metode.** Prepare.tsx:686–693,709–731,805 dan mock_service.py:616–621. “Needs no calibration” dan “Uses the thresholds below” memberi kesan ambang hanya berlaku pada pencarian teks. Setelah ada kalibrasi, formulir tetap mengirim semua ambang untuk active loop dan server memakainya menggantikan 0,4. Kirim ambang hanya untuk zero-shot atau jelaskan secara eksplisit ambang mana yang dipakai metode aktif. Diperiksa lewat kode kedua sisi.
+
+9. **Review — pintasan satu huruf berlaku di seluruh halaman.** Editor.tsx:428–463,556,744–763. Saat fokus pada tautan navigasi atau tombol bantuan, R tetap dapat menolak frame dan A menyetujuinya. Ini berisiko bagi pengguna keyboard dan input suara. Batasi ke area editor saat fokus berada di sana atau sediakan opsi menonaktifkan pintasan. Pertahankan tombol biasa dan tampilkan status pintasan. Diperiksa lewat listener window dan pengecualian target.
+
+10. **Label — memilih kelas juga mengubah anotasi.** Editor.tsx:268–273,417,679,739,748. “Pick a class” terdengar seperti persiapan kotak berikutnya. Jika kotak masih dipilih, angka atau klik kelas juga mengubah kelas kotak lama. Gunakan judul kontekstual “Change selected box class” atau “Class for new boxes”, serta petunjuk Esc untuk mulai kotak baru. Ganti klaim “10 to 20 careful frames are enough” pada baris 127 dengan “Start with 10–20 representative frames.” Diperiksa lewat kode dan layar Label.
+
+## P3 · Penyempurnaan
+
+11. **Proyek, Data, pekerjaan aktif — indikator kemajuan tanpa nama aksesibel.** main.tsx:92,170, Prepare.tsx:115. Elemen progress memiliki nilai, tetapi teks di sebelahnya tidak menjadi nama aksesibel. Hubungkan nama proyek, nama file atau jenis pekerjaan memakai aria-labelledby. Diperiksa lewat markup.
+
+12. **Train — alasan rekomendasi bisa bertentangan dengan jawaban.** Training.tsx:65–79 dan mock_service.py:682–694. Pilihan CPU dan prioritas akurasi tetap menghasilkan “Your answers put speed first.” Teks juga menyebut komputer ini meski mock hanya membaca jawaban. Jelaskan alasan berdasarkan target CPU atau edge dan gunakan klaim perangkat hanya bila benar-benar diperiksa. Diperiksa lewat percabangan kode.
+
+## Yang berjalan baik dan batas pemeriksaan
+
+- Chrome membuka kedua proyek pada 1280, 1440 dan 1920 × 900. Tangkapan layar 1440 memperlihatkan ketujuh tahap dan daftar proyek. Tidak terlihat luapan horizontal seluruh halaman. Beberapa sampel awal masih memuat data. Pemeriksaan ini tidak menjamin semua grafik internal atau keadaan sibuk bebas pemotongan.
+- Data menjelaskan urutan unggah dan ekstraksi. Classes mendefinisikan kelas serta menawarkan masukan manual. Results kosong mengarahkan ke Train. Pertanyaan interview.py dan pesan kesalahan yang ditinjau berbahasa Inggris.
+- Rute lama interview dan hasil membuka Classes dan Results di Chrome. Kode mempertahankan query string. Tautan Review membawa engine=active_loop dan memilih metode yang sesuai.
+- Diff dan kode memperlihatkan kemajuan XHR per file Data, SSE pekerjaan, Cancel, pintasan editor, serta penanganan 409 yang mempertahankan draf dan meminta konfirmasi sebelum mengganti versi. Tidak menjalankan operasi tulis, konflik, pembatalan atau kegagalan jaringan pada demo.
+- Label formulir utama, aria-current, role status dan outline focus-visible tersedia. Warna teks umum gelap di latar terang. Tidak dilakukan audit rasio kontras menyeluruh, uji pembaca layar atau penelusuran Tab lengkap.

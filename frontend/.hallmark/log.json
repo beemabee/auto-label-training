@@ -1,0 +1,18 @@
+[
+ {
+  "mode": "redesign",
+  "depth": "full",
+  "scope": "app",
+  "theme": "ink",
+  "axes": "light/grotesk-sans/chromatic-teal",
+  "shape": "app screen",
+  "nav": "top bar over a seven-step rail",
+  "signature": "the step rail that says what is done and what comes next",
+  "waived": [
+   "22",
+   "28b"
+  ],
+  "prompt": "a local tool where a small AI team labels CCTV frames with bounding boxes, lets a model label the rest, reviews them and trains an object detector",
+  "date": "2026-12-24"
+ }
+]

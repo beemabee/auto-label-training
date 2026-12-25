@@ -85,7 +85,7 @@ def test_full_flow_from_upload_to_report(client):
 
 
 def demo(client):
-    return next(p for p in ok(client.get("/api/projects")) if p["name"] == "Demo gudang")
+    return next(p for p in ok(client.get("/api/projects")) if p["name"] == "Warehouse demo")
 
 
 def test_demo_project_covers_every_step(client):
@@ -108,6 +108,74 @@ def test_stale_save_is_refused_and_moved_auto_box_becomes_corrected(client):
     assert [box["source"] for box in after["items"]] == ["corrected"] + ["auto"] * (len(items) - 1)
     stale = client.put(url, json={"revision": before["revision"], "items": items})
     assert (stale.status_code, stale.json()["code"]) == (409, "conflict")
+
+
+def relabel(client, project, calibration):
+    body = {"engine": "zero_shot", "calibration_id": calibration, "relabel_auto": True}
+    return client.post(f"/api/projects/{project}/autolabel", json=body)
+
+
+def test_reopened_human_work_survives_a_relabel():
+    with TestClient(create_app(MockService(speed=0)), base_url="http://localhost") as client:
+        project = demo(client)["id"]
+        waiting = ok(client.get(f"/api/projects/{project}/frames?status=auto&sort=score&limit=500"))["items"]
+        moved, emptied, untouched = [f for f in waiting if f["box_count"] > 0][:3]
+        saved = {}
+        for frame, edit in (
+            (moved, lambda items: [{**items[0], "bbox": [10, 10, 40, 40]}, *items[1:]]),
+            (emptied, lambda _: []),
+        ):
+            url = f"/api/frames/{frame['id']}/annotations"
+            before = ok(client.get(url))
+            items = [{k: box[k] for k in ("id", "class_id", "bbox")} for box in before["items"]]
+            saved[frame["id"]] = ok(client.put(url, json={"revision": before["revision"], "items": edit(items)}))
+            ok(client.post(f"/api/frames/{frame['id']}/review", json={"action": "reopen"}))
+        ok(client.post(f"/api/frames/{untouched['id']}/review", json={"action": "accept"}))
+        ok(client.post(f"/api/frames/{untouched['id']}/review", json={"action": "reopen"}))
+        machine = ok(client.get(f"/api/frames/{untouched['id']}/annotations"))
+
+        calibration = ok(client.get(f"/api/projects/{project}/calibrations/latest"))["id"]
+        finish(client, ok(relabel(client, project, calibration), 202))
+
+        for frame_id, mine in saved.items():
+            now = ok(client.get(f"/api/frames/{frame_id}/annotations"))
+            assert (now["revision"], now["items"]) == (mine["revision"], mine["items"])
+        # Accepting and reopening without an edit leaves nothing of a person's to protect.
+        assert ok(client.get(f"/api/frames/{untouched['id']}/annotations"))["revision"] > machine["revision"]
+
+
+def test_autolabel_stays_inside_its_project(client):
+    mine = demo(client)["id"]
+    calibration = ok(client.get(f"/api/projects/{mine}/calibrations/latest"))["id"]
+    other = ok(client.post("/api/projects", json={"name": "Other"}), 201)["id"]
+    ok(client.post(f"/api/projects/{other}/assets", files={"file": ("cam.mp4", b"video")}), 201)
+    finish(client, ok(client.post(f"/api/projects/{other}/extract", json={"fps": 1}), 202))
+
+    borrowed = relabel(client, other, calibration)
+    assert (borrowed.status_code, borrowed.json()["code"]) == (404, "not_found")
+    assert ok(client.get(f"/api/projects/{other}"))["counts"]["auto"] == 0
+
+    foreign = ok(client.post(f"/api/projects/{other}/classes", json={"name": "cone"}), 201)["id"]
+    body = {"engine": "zero_shot", "calibration_id": calibration, "thresholds": {foreign: 0.5}}
+    refused = client.post(f"/api/projects/{mine}/autolabel", json=body)
+    assert (refused.status_code, refused.json()["code"]) == (422, "invalid")
+
+
+def test_seed_frames_wait_for_a_person(client):
+    project = ok(client.post("/api/projects", json={"name": "Seeds"}), 201)["id"]
+    base = f"/api/projects/{project}"
+    ok(client.post(f"{base}/assets", files={"file": ("cam.mp4", b"video")}), 201)
+    finish(client, ok(client.post(f"{base}/extract", json={"fps": 1}), 202))
+    label = ok(client.post(f"{base}/classes", json={"name": "person"}), 201)["id"]
+    first, *rest = ok(client.post(f"{base}/seeds", json={"count": 3}))
+    item = {"class_id": label, "bbox": [10, 10, 40, 40]}
+    ok(client.put(f"/api/frames/{first['id']}/annotations", json={"revision": first["revision"], "items": [item]}))
+
+    finish(client, ok(client.post(f"{base}/autolabel", json={"engine": "active_loop"}), 202))
+
+    counts = ok(client.get(base))["counts"]
+    assert (counts["unlabeled"], counts["auto"]) == (len(rest), counts["frames"] - 3)
+    assert {ok(client.get(f"/api/frames/{f['id']}"))["status"] for f in rest} == {"unlabeled"}
 
 
 def test_stream_replays_and_resumes(client):

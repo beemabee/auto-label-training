@@ -12,21 +12,40 @@ export const image = (id: string, thumb = false) =>
   '/api/frames/' + encodeURIComponent(id) + '/image' + (thumb ? '?size=thumb' : '')
 export const pct = (x?: number | null) => (x == null ? '—' : (100 * x).toFixed(1) + '%')
 export const status = {
-  unlabeled: 'Belum dilabel',
-  labeled: 'Manual',
-  auto: 'Otomatis',
-  reviewed: 'Disetujui',
-  rejected: 'Ditolak',
+  unlabeled: 'Unlabeled',
+  labeled: 'Hand-labeled',
+  auto: 'Auto-labeled',
+  reviewed: 'Approved',
+  rejected: 'Rejected',
 }
 export const jobs = {
-  queued: 'Antre',
-  running: 'Berjalan',
-  succeeded: 'Selesai',
-  failed: 'Gagal',
-  canceled: 'Dibatalkan',
+  queued: 'Queued',
+  running: 'Running',
+  succeeded: 'Done',
+  failed: 'Failed',
+  canceled: 'Canceled',
+}
+// One message at a time, shown by the shell above the page.
+export type Notice = { text: string; error: boolean }
+let current: Notice | undefined
+const watchers = new Set<() => void>()
+export const notice = {
+  show(text: string, error = false) {
+    current = { text, error }
+    watchers.forEach((f) => f())
+  },
+  clear() {
+    current = undefined
+    watchers.forEach((f) => f())
+  },
+  read: () => current,
+  watch(f: () => void) {
+    watchers.add(f)
+    return () => void watchers.delete(f)
+  },
 }
 export function failure(code: number, message?: string) {
-  return Object.assign(new Error(message || 'Permintaan gagal (' + code + ')'), { code })
+  return Object.assign(new Error(message || 'Request failed (' + code + ')'), { code })
 }
 export async function read<T>(
   request: Promise<{ data?: T; error?: S['ErrorBody']; response: Response }>,
@@ -51,8 +70,9 @@ export function useAction() {
     mutationFn: async (fn: () => Promise<unknown>) => {
       await fn()
     },
+    onMutate: () => notice.clear(),
     onSuccess: () => cache.invalidateQueries(),
-    onError: (e) => alert(e.message),
+    onError: (e) => notice.show(e.message, true),
   })
   return { run: m.mutate, busy: m.isPending }
 }
@@ -65,7 +85,7 @@ export function upload(url: string, file: File, progress?: (value: number) => vo
     xhr.upload.onprogress = (e) => {
       if (e.lengthComputable) progress?.(e.loaded / e.total)
     }
-    xhr.onerror = () => reject(new Error('Koneksi terputus'))
+    xhr.onerror = () => reject(new Error('Connection lost'))
     xhr.onload = () =>
       xhr.status >= 200 && xhr.status < 300
         ? resolve()

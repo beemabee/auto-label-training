@@ -11,11 +11,12 @@ import {
   path,
   image,
   pct,
-  status,
+  notice,
   type Props,
   type S,
 } from './client'
 import { useSuggestions } from './Prepare'
+import { Empty, Head, Keys, State, Title } from './ui'
 import {
   smallestAt,
   gesture,
@@ -33,8 +34,14 @@ import {
 type Box = S['Annotation']
 type Draft = { baseline: Box[]; revision: number; h: History<Box[]> }
 const drafts = new Map<string, Draft>()
-const source = { auto: 'Otomatis', manual: 'Manual', corrected: 'Dikoreksi' }
-export default function Editor({ id, classes, review = false }: Props & { review?: boolean }) {
+const source = { auto: 'Auto', manual: 'Manual', corrected: 'Corrected' }
+const token = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim()
+export default function Editor({
+  id,
+  classes,
+  frames,
+  review = false,
+}: Props & { frames: number; review?: boolean }) {
   const [offset, move] = useState(0)
   const [filter, set] = useState<S['FrameStatus']>('auto')
   const params = path(id)
@@ -60,27 +67,32 @@ export default function Editor({ id, classes, review = false }: Props & { review
   const frame = page.items[0]
   return (
     <>
-      <div className="row">
-        {review ? (
-          <>
-            <select
-              disabled={locked}
-              aria-label="Antrean"
-              value={filter}
-              onChange={(e) => {
-                set(e.target.value as typeof filter)
-                move(0)
-              }}
-            >
-              {(['auto', 'reviewed', 'rejected'] as const).map((k) => (
-                <option value={k} key={k}>
-                  {status[k]}
-                </option>
-              ))}
-            </select>
-            Skor terendah dahulu
-            <label>
-              Skor minimum{' '}
+      {review ? (
+        <>
+          <Head
+            title="Review"
+            lead="Check what the AI labeled. Accept or reject each frame as it is, or fix its boxes and save, which approves it. The least certain frames come first."
+          />
+          <div className="tools">
+            <label className="inline">
+              Queue
+              <select
+                disabled={locked}
+                value={filter}
+                onChange={(e) => {
+                  set(e.target.value as typeof filter)
+                  move(0)
+                }}
+              >
+                {(['auto', 'reviewed', 'rejected'] as const).map((k) => (
+                  <option value={k} key={k}>
+                    {{ auto: 'Waiting for review', reviewed: 'Approved', rejected: 'Rejected' }[k]}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="inline push">
+              Accept every frame scoring at least
               <input
                 type="number"
                 step=".01"
@@ -91,9 +103,16 @@ export default function Editor({ id, classes, review = false }: Props & { review
               />
             </label>
             <button
-              disabled={locked || busy || !score || !(threshold >= 0 && threshold <= 1)}
+              type="button"
+              disabled={
+                locked ||
+                busy ||
+                !score ||
+                !(threshold >= 0 && threshold <= 1) ||
+                (filter === 'auto' && !page.total)
+              }
               onClick={() => {
-                if (confirm('Terima semua frame otomatis dengan skor minimum ≥ ' + threshold + '?'))
+                if (confirm('Accept every auto-labeled frame whose lowest score is ' + threshold + ' or more?'))
                   run(async () => {
                     const r = await read(
                       api.POST('/api/projects/{project_id}/review/bulk-accept', {
@@ -102,18 +121,24 @@ export default function Editor({ id, classes, review = false }: Props & { review
                       }),
                     )
                     move(0)
-                    alert(r.accepted + ' diterima, ' + r.remaining + ' tersisa')
+                    notice.show(r.accepted + ' frames accepted, ' + r.remaining + ' left to review')
                   })
               }}
             >
-              Terima massal
+              Accept all
             </button>
-            <Link to={'/' + id + '/auto-label?engine=active_loop'}>
-              Hasil belum baik? Latih dari koreksi, lalu label ulang
+            <Link className="btn" to={'/' + id + '/auto-label?engine=active_loop'}>
+              Relabel using my corrections
             </Link>
-          </>
-        ) : (
+          </div>
+        </>
+      ) : (
+        <Head
+          title="Label seed frames"
+          lead="Draw a box around every object in these frames. The AI learns from them, so start with 10 to 20 frames that show different scenes."
+        >
           <form
+            className="row"
             onSubmit={(e) => {
               e.preventDefault()
               const count = Number(new FormData(e.currentTarget).get('count'))
@@ -123,29 +148,56 @@ export default function Editor({ id, classes, review = false }: Props & { review
               })
             }}
           >
-            <input
-              name="count"
-              aria-label="Jumlah seed"
-              type="number"
-              required
-              min="1"
-              max="100"
-              defaultValue="15"
-            />
-            <button disabled={locked || busy}>Pilih seed otomatis</button>
+            <label className="inline">
+              Seed frames
+              <input name="count" type="number" required min="1" max="100" defaultValue="15" />
+            </label>
+            <button disabled={locked || busy || !frames}>Pick seeds for me</button>
           </form>
-        )}
-        {page.total} frame{' '}
-        {frame && (
-          <>
-            · #{frame.index} · {status[frame.status]} {review && pct(frame.min_score)}
-          </>
-        )}
-      </div>
-      {!classes.length ? (
-        <p>Buat class di Interview dahulu.</p>
+        </Head>
+      )}
+      {!frames ? (
+        <Empty title="Add data first">
+          This project has no frames yet. Add images or video, then extract frames.
+          <br />
+          <Link className="btn" to={'/' + id + '/data'}>
+            Go to Data
+          </Link>
+        </Empty>
+      ) : review && !frame ? (
+        <Empty title="Nothing in this queue">
+          {filter === 'auto'
+            ? 'Frames appear here after auto-label has run. Nothing is waiting for review now.'
+            : 'No frame has this decision yet. Pick another queue.'}
+          {offset > 0 && (
+            <>
+              <br />
+              <button type="button" onClick={() => move(0)}>
+                Back to the first frame
+              </button>
+            </>
+          )}
+        </Empty>
+      ) : !classes.length ? (
+        <Empty title="Add a class first">
+          You need at least one class before you can draw boxes.
+          <br />
+          <Link className="btn" to={'/' + id + '/classes'}>
+            Go to Classes
+          </Link>
+        </Empty>
       ) : !frame ? (
-        <p>Antrean kosong. {offset > 0 && <button onClick={() => move(0)}>Kembali ke awal</button>}</p>
+        <Empty title="No seed frames yet">
+          Choose how many frames to label by hand, then pick seeds.
+          {offset > 0 && (
+            <>
+              <br />
+              <button type="button" onClick={() => move(0)}>
+                Back to the first frame
+              </button>
+            </>
+          )}
+        </Empty>
       ) : (
         <Workspace
           key={frame.id}
@@ -257,7 +309,7 @@ function Workspace({
       move(next)
       return
     }
-    if (!boxes.length && !confirm('Simpan frame kosong sebagai contoh latar belakang?')) return
+    if (!boxes.length && !confirm('Save this frame with no boxes? It will count as a background example.')) return
     wait(true)
     try {
       const body = {
@@ -274,7 +326,8 @@ function Workspace({
         return
       }
       reset(result!)
-      tell('Tersimpan')
+      tell('Saved')
+      if (review) notice.show('Frame #' + frame.index + ' saved and approved')
       if (next != null) move(review && frame.status !== 'reviewed' && next > offset ? offset : next)
       await cache.invalidateQueries()
     } catch (e) {
@@ -283,8 +336,9 @@ function Workspace({
       wait(false)
     }
   }
-  async function decide(action: S['ReviewRequest']['action']) {
-    if (busy || dirty) return
+  async function decide(action: S['ReviewRequest']['action'], discard = false) {
+    if (busy || (dirty && !discard)) return
+    if (discard) reset({ ...saved, items: draft.baseline, revision: draft.revision })
     wait(true)
     try {
       await read(api.POST('/api/frames/{frame_id}/review', { params, body: { action } }))
@@ -329,7 +383,7 @@ function Workspace({
   useEffect(() => {
     const img = new Image()
     img.onload = () => display(img)
-    img.onerror = () => tell('Gambar gagal dimuat')
+    img.onerror = () => tell('The image could not load')
     img.src = image(id)
   }, [id])
   type Drag = { pan: true; start: Point } | { pan: false; start: Point; hit: number; handle: boolean }
@@ -361,8 +415,8 @@ function Workspace({
     for (const b of items) counts.set(b.class_id, (counts.get(b.class_id) || 0) + 1)
     return (
       [...counts]
-        .map(([id, n]) => n + ' ' + (classes.find((c) => c.id === id)?.name || 'class terhapus'))
-        .join(', ') || 'Tidak ada kotak'
+        .map(([id, n]) => n + ' ' + (classes.find((c) => c.id === id)?.name || 'deleted class'))
+        .join(', ') || 'No boxes'
     )
   }
   const tags: { x: number; y: number; width: number; text: string }[] = []
@@ -375,7 +429,7 @@ function Workspace({
     const name = classes.find((c) => c.id === box.class_id)?.name || '?'
     const text =
       i === focus
-        ? i + 1 + ' ' + name + ' · ' + source[box.source]
+        ? i + 1 + ' ' + name + ', ' + source[box.source].toLowerCase()
         : name.length > 10
           ? name.slice(0, 9) + '…'
           : name
@@ -406,13 +460,16 @@ function Workspace({
   }
   useEffect(() => {
     function key(e: KeyboardEvent) {
+      // Single letters act on the frame, so they only count while focus is in the editor or nowhere.
+      const from = e.target as Element
       if (
         busy ||
         drag ||
         e.altKey ||
         e.metaKey ||
-        e.target instanceof HTMLInputElement ||
-        e.target instanceof HTMLSelectElement
+        from instanceof HTMLInputElement ||
+        from instanceof HTMLSelectElement ||
+        (from !== document.body && !from.closest('.work'))
       )
         return
       const k = e.key.toLowerCase()
@@ -441,77 +498,105 @@ function Workspace({
     window.addEventListener('keydown', key)
     return () => window.removeEventListener('keydown', key)
   })
+  const ink = token('--color-stage-ink')
+  const ground = token('--color-stage')
   return (
-    <div className="work">
+    <div className={review ? 'work reviewing' : 'work'}>
       <section>
-        <div className="row">
-          <button
-            aria-label="Frame sebelumnya"
-            disabled={!offset || busy}
-            onClick={() => save(offset - 1)}
-          >
-            ←
-          </button>
-          {offset + 1} / {total}
-          <button
-            aria-label="Frame berikutnya"
-            disabled={offset + 1 >= total || busy}
-            onClick={() => save(offset + 1)}
-          >
-            →
-          </button>
-          <button disabled={busy || !h.past.length} onClick={back}>
-            Urungkan
-          </button>
-          <button disabled={busy || !h.future.length} onClick={forward}>
-            Ulangi
-          </button>
-          <button onClick={() => zoomAt(center, 1)}>{Math.round(zoom * 100)}% · Pas</button>
-          <button className="primary" disabled={busy} onClick={() => save()}>
-            {boxes.length ? 'Simpan' : 'Simpan kosong'}
-            {dirty ? ' *' : ''}
-          </button>
-          {review && (
-            <>
-              <button disabled={dirty || busy} onClick={() => decide('accept')}>
-                Terima
-              </button>
-              <button disabled={dirty || busy} onClick={() => decide('reject')}>
-                Tolak
-              </button>
-              <button
-                disabled={dirty || busy || frame.status === 'auto'}
-                onClick={() => decide('reopen')}
-              >
-                Buka lagi
-              </button>
-            </>
-          )}
-        </div>
-        <div role="status">{message}</div>
-        {conflict && (
-          <div role="alert">
-            Draf Anda tetap ada. Versi server (revisi {conflict.revision})
-            <p>{summary(conflict.items)}</p>
-            <p>Draf Anda · {summary(boxes)}</p>
-            <button
-              onClick={() => {
-                if (confirm('Buang draf lokal?')) reset(conflict)
-              }}
-            >
-              Pakai versi server
+        <div className="tools">
+          <div>
+            <button type="button" disabled={!offset || busy} onClick={() => save(offset - 1)}>
+              Previous
             </button>
-            <button
-              disabled={busy}
-              onClick={() => {
-                if (confirm('Ganti seluruh kotak server dengan draf Anda?')) void save(undefined, true)
-              }}
-            >
-              Ganti dengan draf
+            <span className="pos">
+              {offset + 1} of {total}
+            </span>
+            <button type="button" disabled={offset + 1 >= total || busy} onClick={() => save(offset + 1)}>
+              Next
             </button>
           </div>
+          <div>
+            <button type="button" disabled={busy || !h.past.length} onClick={back}>
+              Undo
+            </button>
+            <button type="button" disabled={busy || !h.future.length} onClick={forward}>
+              Redo
+            </button>
+            <button type="button" onClick={() => zoomAt(center, 1)} aria-label="Reset zoom">
+              {Math.round(zoom * 100)}%
+            </button>
+          </div>
+          <div className="push">
+            <button
+              type="button"
+              className={review ? undefined : 'primary'}
+              disabled={busy}
+              onClick={() => save()}
+            >
+              {boxes.length ? (review ? 'Save and approve' : 'Save') : review ? 'Approve as empty' : 'Save as empty'}
+              {dirty ? ' (unsaved)' : ''}
+            </button>
+            {review && (
+              <>
+                <button
+                  type="button"
+                  disabled={dirty || busy || frame.status === 'auto'}
+                  onClick={() => decide('reopen')}
+                >
+                  Reopen <kbd>O</kbd>
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => {
+                    if (!dirty) void decide('reject')
+                    else if (confirm('Discard your changes and reject this frame?')) void decide('reject', true)
+                  }}
+                >
+                  {dirty ? 'Discard and reject' : 'Reject'} <kbd>R</kbd>
+                </button>
+                <button type="button" className="primary" disabled={dirty || busy} onClick={() => decide('accept')}>
+                  Accept <kbd>A</kbd>
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+        <div className="said row" role="status">
+          <span>Frame #{frame.index}</span>
+          <State value={frame.status} />
+          {review && frame.min_score != null && <span>Lowest score {pct(frame.min_score)}</span>}
+          <span>{message || (review && dirty ? 'Saving your changes approves this frame.' : '')}</span>
+        </div>
+        {conflict && (
+          <div className="alert" role="alert">
+            <p>
+              <strong>This frame changed somewhere else.</strong> Your draft is still here.
+            </p>
+            <p>Saved version (revision {conflict.revision}): {summary(conflict.items)}</p>
+            <p>Your draft: {summary(boxes)}</p>
+            <p className="row" style={{ marginTop: 'var(--space-xs)' }}>
+              <button
+                type="button"
+                onClick={() => {
+                  if (confirm('Discard your draft?')) reset(conflict)
+                }}
+              >
+                Use the saved version
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  if (confirm('Replace every saved box with your draft?')) void save(undefined, true)
+                }}
+              >
+                Keep my draft
+              </button>
+            </p>
+          </div>
         )}
-        <div ref={ref} className="canvas" tabIndex={0} aria-label="Editor kotak">
+        <div ref={ref} className="canvas" tabIndex={0} aria-label="Box editor">
           <Stage
             {...size}
             onWheel={(e) => {
@@ -578,9 +663,8 @@ function Workspace({
                     y={y}
                     width={w}
                     height={h}
-                    stroke={c?.color || 'white'}
+                    stroke={c?.color || ink}
                     strokeWidth={(selected === i ? 4 : 2) / scale}
-                    fill="rgba(0,0,0,.04)"
                     dash={(b.source === 'auto' ? [8, 5] : b.source === 'corrected' ? [2, 3] : []).map(
                       (x) => x / scale,
                     )}
@@ -595,8 +679,8 @@ function Workspace({
                     text={text}
                     x={x}
                     y={y}
-                    fill="white"
-                    shadowColor="black"
+                    fill={ink}
+                    shadowColor={ground}
                     shadowBlur={4 / scale}
                     fontSize={14 / scale}
                   />
@@ -610,8 +694,8 @@ function Workspace({
                   y={current.bbox[1] + current.bbox[3] - 10 / scale}
                   width={12 / scale}
                   height={12 / scale}
-                  fill="white"
-                  stroke="black"
+                  fill={ink}
+                  stroke={ground}
                   strokeWidth={1 / scale}
                 />
               )}
@@ -622,7 +706,7 @@ function Workspace({
                   y={preview.bbox[1]}
                   width={preview.bbox[2]}
                   height={preview.bbox[3]}
-                  stroke="white"
+                  stroke={ink}
                   strokeWidth={2 / scale}
                 />
               )}
@@ -630,68 +714,106 @@ function Workspace({
           </Stage>
         </div>
       </section>
-      <aside>
-        <h2>Class</h2>
+      <aside className="side">
         <fieldset disabled={busy}>
-          {classes.map((c, i) => (
-            <button
-              key={c.id}
-              aria-pressed={selectedClass === c.id}
-              style={{ borderLeft: '6px solid ' + c.color }}
-              onClick={() => pick(i)}
-            >
-              {i + 1} {c.name}
-            </button>
-          ))}
-          <h2>Kotak · {boxes.length}</h2>
-          {boxes.map((b, i) => (
-            <button className="line" key={i} aria-pressed={selected === i} onClick={() => select(i)}>
-              {i + 1} · {classes.find((c) => c.id === b.class_id)?.name} · {source[b.source]}{' '}
-              {pct(b.score)}
-            </button>
-          ))}
+          <h2>{current ? 'Class of the selected box' : 'Class for new boxes'}</h2>
+          <div className="classes">
+            {classes.map((c, i) => (
+              <button type="button" key={c.id} aria-pressed={selectedClass === c.id} onClick={() => pick(i)}>
+                <span className="swatch" style={{ background: c.color }} />
+                {c.name}
+                {i < 9 && <kbd>{i + 1}</kbd>}
+              </button>
+            ))}
+          </div>
+          <Title note={boxes.length}>Boxes</Title>
+          {!boxes.length && <p className="help">Drag on the image to draw the first box.</p>}
+          <div className="boxes">
+            {boxes.map((b, i) => (
+              <button type="button" key={i} aria-pressed={selected === i} onClick={() => select(i)}>
+                <span
+                  className="swatch"
+                  style={{ background: classes.find((c) => c.id === b.class_id)?.color }}
+                />
+                {i + 1}. {classes.find((c) => c.id === b.class_id)?.name}
+                <span>
+                  {source[b.source]}
+                  {b.score != null && ' ' + pct(b.score)}
+                </span>
+              </button>
+            ))}
+          </div>
           {current && (
             <>
-              {current.bbox.map((value, i) => (
-                <label key={i}>
-                  {['X', 'Y', 'Lebar', 'Tinggi'][i]}{' '}
-                  <input
-                    type="number"
-                    value={value}
-                    step="any"
-                    onChange={(e) =>
-                      update(selected, {
-                        bbox: clamp(
-                          current.bbox.map((v, j) => (i === j ? Number(e.target.value) : v)),
-                          width,
-                          height,
-                        ),
-                      })
-                    }
-                  />
-                </label>
-              ))}
-              <button onClick={remove}>Hapus kotak</button>
+              <div className="geometry">
+                {current.bbox.map((value, i) => (
+                  <label className="field" key={i}>
+                    {['X', 'Y', 'Width', 'Height'][i]}
+                    <input
+                      type="number"
+                      value={value}
+                      step="any"
+                      onChange={(e) =>
+                        update(selected, {
+                          bbox: clamp(
+                            current.bbox.map((v, j) => (i === j ? Number(e.target.value) : v)),
+                            width,
+                            height,
+                          ),
+                        })
+                      }
+                    />
+                  </label>
+                ))}
+              </div>
+              <button type="button" className="danger" onClick={remove}>
+                Delete box
+              </button>
             </>
           )}
         </fieldset>
         <details open>
-          <summary>Pintasan</summary>
-          <p>
-            Tarik untuk menggambar. Klik kotak untuk memilih, lalu tarik untuk menggeser. Tekan Esc
-            sebelum menggambar di dalam kotak terpilih. Tarik sudut kanan bawah untuk mengubah ukuran.
-            Shift + tarik untuk menggeser gambar.
-          </p>
-          <p>
-            N kotak baru · E pilih/edit · 1–9 class · Esc lepas · Del hapus · +/− zoom · I J K L geser ·
-            Ctrl+Z/Y urungkan/ulangi · Ctrl+S simpan · ←/→ pindah dan simpan.
-          </p>
-          {review && <p>A terima · R tolak · O buka lagi. Simpan perubahan sebelum menilai.</p>}
+          <summary>How to draw</summary>
+          <Keys
+            rows={[
+              ['Drag', 'Draw a box'],
+              ['Click', 'Select a box, then drag to move it'],
+              ['Corner', 'Drag the bottom right corner to resize'],
+              ['Esc', 'Deselect, to draw a new box or pick its class'],
+              ['Shift Drag', 'Move the image'],
+            ]}
+          />
         </details>
-        <h2>Panduan</h2>
-        <Markdown skipHtml disallowedElements={['img', 'a']} unwrapDisallowed>
-          {guide || 'Belum ada panduan dari Interview.'}
-        </Markdown>
+        <details>
+          <summary>Keyboard shortcuts</summary>
+          <Keys
+            rows={[
+              ['1 9', 'Class 1 to 9, for the selected box or the next one'],
+              ['N', 'New box'],
+              ['E', 'Select the next box'],
+              ['Del', 'Delete the selected box'],
+              ['Ctrl Z', 'Undo'],
+              ['Ctrl Y', 'Redo'],
+              ['Ctrl S', review ? 'Save and approve' : 'Save'],
+              ['Left Right', review ? 'Change frame. Unsaved edits are saved and approved' : 'Save and change frame'],
+              ['+ -', 'Zoom'],
+              ['I J K L', 'Move the image'],
+              ...(review
+                ? ([
+                    ['A', 'Accept the frame'],
+                    ['R', 'Reject the frame'],
+                    ['O', 'Reopen a decided frame'],
+                  ] as [string, string][])
+                : []),
+            ]}
+          />
+        </details>
+        <h2>Labeling guide</h2>
+        <div className="guide">
+          <Markdown skipHtml disallowedElements={['img', 'a']} unwrapDisallowed>
+            {guide || 'No guide yet. Ask for class suggestions on the Classes step to get one.'}
+          </Markdown>
+        </div>
       </aside>
     </div>
   )

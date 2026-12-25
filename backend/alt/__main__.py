@@ -7,7 +7,10 @@ from .config import Settings
 
 
 def main() -> None:
-    settings = Settings.from_env()
+    try:
+        settings = Settings.from_env()
+    except ValueError as error:
+        raise SystemExit(str(error)) from None
     uvicorn.run(create_app(build_service(settings)), host=settings.host, port=settings.port)
 
 

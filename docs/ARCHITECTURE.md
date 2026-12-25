@@ -56,6 +56,9 @@ stateDiagram-v2
 ```
 
 - Frame `labeled` dan `reviewed` tidak pernah ditimpa mesin.
+- Frame yang kotaknya pernah disimpan user juga tidak pernah ditimpa mesin, walaupun statusnya kembali `auto` karena
+  reopen. Ini dicatat per frame, terpisah dari status, dan berlaku juga untuk frame yang sengaja disimpan kosong.
+- Kalibrasi, class, dan ambang skor dalam satu permintaan harus milik project yang sama. Yang bukan ditolak.
 - Yang masuk training: `labeled` dan `reviewed`. Frame `auto` hanya ikut bila `include_auto_above` diisi.
 - Frame tanpa kotak yang disimpan user adalah contoh latar belakang, dan ikut training.
 - `revision` naik tiap perubahan kotak. Penyimpanan dengan `revision` lama ditolak dengan `409`.
@@ -88,7 +91,8 @@ UI harus menyebutnya sebagai perkiraan.
 ## Keamanan
 
 - Server hanya mendengarkan `127.0.0.1` dan menolak nama host lain. Tidak ada login karena hanya satu pengguna.
-- Membuka akses dari komputer lain butuh autentikasi lebih dulu. Jangan sekadar mengganti `ALT_HOST`.
+- `ALT_HOST` hanya menerima `127.0.0.1` atau `localhost`. Nilai lain membuat server menolak berjalan, karena membuka
+  akses dari komputer lain butuh autentikasi lebih dulu.
 - API key dibaca dari environment, tidak disimpan di database atau git.
 
 ## Status kode
