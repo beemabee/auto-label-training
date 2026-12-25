@@ -102,5 +102,6 @@ UI harus menyebutnya sebagai perkiraan.
 | `schemas.py`, `routes.py`, `service.py`, `engines.py`, `db.py` | Selesai |
 | `interview.py`, `calibration.py` | Selesai |
 | `mock_service.py`, `mock_engines.py` | Selesai, hanya untuk pengembangan |
+| `frontend/` | Selesai, berjalan di atas server simulasi |
 | Service sungguhan, worker, ekstraksi, advisor, export dataset | Fase 1 |
 | `autolabel/`, `training/` | Fase 2, masih kosong |

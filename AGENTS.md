@@ -24,12 +24,14 @@ bila tidak diubah. Setelah kontrak berubah, jalankan `python -m alt.export_opena
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -e "./backend[dev]"
+(cd frontend && npm ci && npm run build)   # tanpa ini server hanya melayani API
 .venv/bin/python -m alt            # server mock di http://127.0.0.1:8000, dokumentasi di /api/docs
 .venv/bin/pytest -q backend
 .venv/bin/ruff check backend && .venv/bin/ruff format --check backend
 ```
 
-Di Windows ganti `.venv/bin/` dengan `.venv\Scripts\`. Data server mock hilang setiap restart.
+Di Windows jalankan `scripts\setup.ps1` (lihat `docs/SETUP_WINDOWS.md`) dan ganti `.venv/bin/` dengan
+`.venv\Scripts\`. Data server mock hilang setiap restart.
 
 ## Aturan produk
 
