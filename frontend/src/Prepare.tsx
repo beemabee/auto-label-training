@@ -85,7 +85,7 @@ export function Data({ id }: Props) {
     <>
       <Head
         title="Data"
-        lead="Add the images or video you want to learn from. Video is cut into frames, and frames that look alike are dropped."
+        lead="Add the images or video you want to learn from. Video is cut into frames."
       />
       <label
         className="drop"
