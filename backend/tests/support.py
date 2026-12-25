@@ -36,6 +36,29 @@ def write_video(path: Path, scenes: list[int], fps: int = 10, frames_per_scene: 
     return path
 
 
+PERSON = (12, 32)  # width and height, like a person of 144 pixels tall in a 1080p picture
+
+
+def person_at(second: int) -> tuple[int, int]:
+    return 20 + 35 * second, 130
+
+
+def write_fixed_camera(path: Path, seconds: int, fps: int = 10) -> Path:
+    """The same view all the time. It is empty for one second, then somebody small walks through it."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), fps, SIZE)
+    assert writer.isOpened()
+    for second in range(seconds):
+        view = picture(1)
+        if second:
+            (x, y), (w, h) = person_at(second), PERSON
+            view[y : y + h, x : x + w] = 255 - view[y : y + h, x : x + w]
+        for _ in range(fps):
+            writer.write(view)
+    writer.release()
+    return path
+
+
 def jpeg(seed: int = 0, size: tuple[int, int] = SIZE, **options) -> bytes:
     buffer = io.BytesIO()
     Image.fromarray(picture(seed, size)).save(buffer, "JPEG", **options)

@@ -8,10 +8,22 @@ import json
 import os
 import zipfile
 
+import cv2
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import delete, event, insert, update
-from support import add_images, back_to_version_1, drain, frames, jpeg, save, write_video
+from support import (
+    PERSON,
+    add_images,
+    back_to_version_1,
+    drain,
+    frames,
+    jpeg,
+    person_at,
+    save,
+    write_fixed_camera,
+    write_video,
+)
 
 from alt import engine_registry, media, tasks
 from alt import jobs as q
@@ -78,7 +90,7 @@ def test_upload_extract_and_restart(service, project, tmp_path):
     assert (asset.filename, asset.kind, asset.width, asset.height) == ("Kamera 1.MP4", "video", 320, 240)
     assert asset.size_bytes == video.stat().st_size
     photo = service.add_asset(project, "foto.jpg", io.BytesIO(jpeg(9)))
-    service.start_extract(project, s.ExtractRequest(fps=2))
+    service.start_extract(project, s.ExtractRequest(fps=2, dedupe=True))
     [job] = drain(service)
     assert job.message == "4 frames from 2 files, 3 near-duplicates dropped."
 
@@ -96,6 +108,39 @@ def test_upload_extract_and_restart(service, project, tmp_path):
         assert again.get_job(job.id) == job
     finally:
         again.close()
+
+
+def test_default_settings_keep_small_moving_objects_of_a_fixed_camera(client, service, project, tmp_path):
+    """The owner's decision of 25 Dec 2026: the near-duplicate filter is off unless somebody asks for it."""
+    video = write_fixed_camera(tmp_path / "cctv.mp4", seconds=8)
+    for settings in ({}, {"dedupe": True}):
+        with video.open("rb") as content:
+            service.add_asset(project, "cctv.mp4", content)
+        assert client.post(f"/api/projects/{project}/extract", json=settings).status_code == 202
+        [job] = drain(service)
+        assert job.status == "succeeded" and ("dropped" in job.message) == bool(settings)
+    kept, filtered = ([f for f in frames(service, project) if f.asset_id == a.id] for a in service.list_assets(project))
+    assert [f.timestamp_s for f in kept] == pytest.approx(range(8), abs=0.01)
+    assert len(filtered) < len(kept)  # the reason for the default
+
+    views = [cv2.imread(str(service.frame_image(f.id, "full"))).astype(int) for f in kept]
+    for second in range(1, 8):  # and the person can be seen in each of them
+        (x, y), (w, h) = person_at(second), PERSON
+        assert abs(views[second] - views[0])[y : y + h, x : x + w].mean() > 20
+
+
+def test_the_mock_keeps_all_frames_by_default_too():
+    mock = MockService(speed=0, demo=False)
+    try:
+        with TestClient(create_app(mock), base_url="http://localhost") as client:
+            project = mock.create_project(s.ProjectCreate(name="p")).id
+            asset = mock.add_asset(project, "cctv.mp4", io.BytesIO(b"any"))
+            job = client.post(f"/api/projects/{project}/extract", json={}).json()
+            client.get(f"/api/jobs/{job['id']}/stream")  # until it ends
+            assert mock.get_job(job["id"]).status == "succeeded"
+            assert len(frames(mock, project)) == int(asset.duration_s)
+    finally:
+        mock.close()
 
 
 @pytest.mark.parametrize("name", ["a.mp4", "a.jpg", "a.txt"])
@@ -409,7 +454,7 @@ def test_7_a_cancel_just_before_boxes_are_written_writes_none(service, project, 
 def test_7_interrupted_attempt_starts_over_without_duplicates(service, project, tmp_path, monkeypatch):
     service.add_asset(project, "b.jpg", io.BytesIO(jpeg(9)))
     add_video(service, project, tmp_path, [1, 1, 2])
-    job = service.start_extract(project, s.ExtractRequest(fps=2))
+    job = service.start_extract(project, s.ExtractRequest(fps=2, dedupe=True))
 
     def die():
         raise KeyboardInterrupt  # not caught by the runner, like a killed process

@@ -68,7 +68,8 @@ Datanya masuk ke folder `data/`, atau ke folder di `ALT_DATA_DIR`. Untuk kembali
 
 ## Cara kerjanya
 
-1. **Data:** tambahkan gambar atau video. Video dipotong menjadi frame, dan frame yang mirip dibuang.
+1. **Data:** tambahkan gambar atau video. Video dipotong menjadi frame. Membuang frame yang mirip adalah pilihan, dan
+   bawaannya mati, karena pada kamera CCTV yang diam frame berisi orang bisa ikut terbuang.
 2. **Classes:** jawab beberapa pertanyaan tentang kebutuhannya, lalu pilih object yang ingin dideteksi.
 3. **Label:** gambar kotak pada 10 sampai 20 frame contoh (seed).
 4. **Auto-label:** AI melabel frame sisanya. Pekerjaan manusia tidak pernah ditimpa mesin.

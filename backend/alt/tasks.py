@@ -104,7 +104,8 @@ def extract(task: Task) -> Outcome:
             notes.append(f"{name}: {result.warning}.")
     if asset_ids and not done:
         raise JobFailed(" ".join(notes) or "The files were deleted before they were extracted.")
-    summary = f"{_count(frames, 'frame')} from {_count(done, 'file')}, {_count(duplicates, 'near-duplicate')} dropped."
+    dropped = f", {_count(duplicates, 'near-duplicate')} dropped" if settings.dedupe else ""
+    summary = f"{_count(frames, 'frame')} from {_count(done, 'file')}{dropped}."
     return Outcome(" ".join([summary, *notes]))
 
 

@@ -86,7 +86,7 @@ def test_upload_to_frames_through_the_real_worker(folder, tmp_path):
             text = client.get(f"/api/jobs/{job['id']}/stream").text  # follows live until the job ends
             assert text.count("event: end") == 1 and '"status":"succeeded"' in text
             page = client.get(f"/api/projects/{project}/frames").json()
-            assert page["total"] == 3
+            assert page["total"] == 6
             image = client.get(f"/api/frames/{page['items'][0]['id']}/image")
             assert image.headers["content-type"] == "image/jpeg" and image.content[:2] == b"\xff\xd8"
     finally:

@@ -70,14 +70,16 @@ tidak diulang otomatis, karena bisa berjam-jam; statusnya menjadi `failed` dan u
 ## Ekstraksi
 
 1. `POST /extract` memesan file yang belum diekstrak untuk satu job. Permintaan kedua tidak bisa memesan file yang sama.
-2. Frame diambil menurut waktu di video, lalu dibandingkan dengan frame terakhir yang disimpan (perceptual hash 64-bit).
+2. Frame diambil menurut waktu di video, dan semuanya disimpan. Filter frame mirip (`dedupe`) adalah pilihan yang
+   bawaannya mati. Bila dinyalakan, tiap frame dibandingkan dengan frame terakhir yang disimpan (perceptual hash 64-bit).
 3. Frame satu file muncul sekaligus setelah file itu selesai. Bila dibatalkan atau terputus di tengah, tidak ada yang
    muncul dan file itu bisa diekstrak lagi.
 4. File yang rusak tidak menghentikan file lain. Penyebabnya ada di pesan job.
 
-Batas yang perlu diketahui: hash itu merangkum seluruh gambar. Pada kamera yang diam, orang yang kecil di gambar hampir
-tidak mengubahnya, jadi framenya bisa terbuang sebagai duplikat. Turunkan "Similarity threshold" atau matikan
-"Drop near-duplicate frames" untuk rekaman seperti itu.
+Kenapa filter itu mati (keputusan owner, 25 Des 2026): hash merangkum seluruh gambar. Pada kamera yang diam, orang yang
+kecil di gambar hampir tidak mengubahnya, jadi frame berisi orang terbuang sebagai duplikat. Menurunkan ambangnya tidak
+cukup, karena hash dua frame bisa sama persis. Nyalakan hanya untuk rekaman dengan kamera bergerak atau adegan yang sering
+berganti. Tanpa filter, jumlah frame diatur lewat `fps` dan `max_frames_per_asset`.
 
 ## Penyimpanan
 

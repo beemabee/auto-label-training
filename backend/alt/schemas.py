@@ -186,7 +186,11 @@ class Asset(BaseModel):
 
 class ExtractRequest(BaseModel):
     fps: float = Field(default=1.0, gt=0, le=30, description="Frames sampled per second of video")
-    dedupe: bool = True
+    dedupe: bool = Field(
+        default=False,
+        description="Drop frames that look like the last kept one. "
+        "Off by default: with a fixed camera this also drops frames with small objects, such as people",
+    )
     dedupe_threshold: int = Field(
         default=6, ge=0, le=32, description="Max perceptual-hash distance (64-bit) to call two frames duplicates"
     )
