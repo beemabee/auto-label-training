@@ -6,6 +6,7 @@
 /* Hallmark · dismissed 70 · the line reads the server's counts for the seven steps, it is not the success state of a form */
 /* Hallmark · dropped next.tolowercase, s.tolowercase · the step links now take their route from a list, so English labels and routes can differ */
 /* Hallmark · dropped hapus class, buang draf lokal, ganti seluruh kot, hapus project, set(e.target.value as typeof e · the same handlers remain with English confirm text, and the method select became two radio buttons */
+/* Hallmark · dropped decide('reject') · the reject button still calls decide, and now asks first when the frame has unsaved edits */
 /* Hallmark · answered F4 · the pressed state marks the selected class and box in pale teal, the ink fill stays the one primary */
 /* Hallmark · waive 22 · ink and greys at zero chroma · a notice board is printed in plain black, and the teal marks frames that are ready */
 @import url('./tokens.css');
@@ -158,6 +159,27 @@ body {
 .job progress {
   flex: 1;
   max-width: 320px;
+}
+
+.demo,
+.top .banner {
+  margin: 0;
+  max-width: none;
+  padding: var(--space-2xs) var(--gutter);
+  border: 0;
+  border-bottom: 1px solid var(--color-rule);
+  border-radius: 0;
+  background: var(--color-paper-2);
+  color: var(--color-ink-2);
+  font-size: var(--text-sm);
+}
+.top .banner {
+  padding-block: var(--space-xs);
+  color: var(--color-ink);
+}
+.top .banner.error {
+  border-bottom-color: var(--color-error);
+  background: var(--color-error-soft);
 }
 
 /* Page head and sections */
@@ -443,6 +465,10 @@ button.primary kbd {
   border-color: var(--color-muted);
   background: transparent;
   color: var(--color-paper);
+}
+button:disabled kbd {
+  border-color: var(--color-rule);
+  color: inherit;
 }
 
 /* Tags carry state */

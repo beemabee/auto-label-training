@@ -36,7 +36,12 @@ type Draft = { baseline: Box[]; revision: number; h: History<Box[]> }
 const drafts = new Map<string, Draft>()
 const source = { auto: 'Auto', manual: 'Manual', corrected: 'Corrected' }
 const token = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim()
-export default function Editor({ id, classes, review = false }: Props & { review?: boolean }) {
+export default function Editor({
+  id,
+  classes,
+  frames,
+  review = false,
+}: Props & { frames: number; review?: boolean }) {
   const [offset, move] = useState(0)
   const [filter, set] = useState<S['FrameStatus']>('auto')
   const params = path(id)
@@ -66,7 +71,7 @@ export default function Editor({ id, classes, review = false }: Props & { review
         <>
           <Head
             title="Review"
-            lead="Check what the AI labeled. Fix any box, then accept or reject the frame. The least certain frames come first."
+            lead="Check what the AI labeled. Accept or reject each frame as it is, or fix its boxes and save, which approves it. The least certain frames come first."
           />
           <div className="tools">
             <label className="inline">
@@ -99,7 +104,13 @@ export default function Editor({ id, classes, review = false }: Props & { review
             </label>
             <button
               type="button"
-              disabled={locked || busy || !score || !(threshold >= 0 && threshold <= 1)}
+              disabled={
+                locked ||
+                busy ||
+                !score ||
+                !(threshold >= 0 && threshold <= 1) ||
+                (filter === 'auto' && !page.total)
+              }
               onClick={() => {
                 if (confirm('Accept every auto-labeled frame whose lowest score is ' + threshold + ' or more?'))
                   run(async () => {
@@ -117,14 +128,14 @@ export default function Editor({ id, classes, review = false }: Props & { review
               Accept all
             </button>
             <Link className="btn" to={'/' + id + '/auto-label?engine=active_loop'}>
-              Retrain from my corrections
+              Relabel using my corrections
             </Link>
           </div>
         </>
       ) : (
         <Head
           title="Label seed frames"
-          lead="Draw a box around every object in these frames. The AI learns from them, so 10 to 20 careful frames are enough."
+          lead="Draw a box around every object in these frames. The AI learns from them, so start with 10 to 20 frames that show different scenes."
         >
           <form
             className="row"
@@ -141,11 +152,33 @@ export default function Editor({ id, classes, review = false }: Props & { review
               Seed frames
               <input name="count" type="number" required min="1" max="100" defaultValue="15" />
             </label>
-            <button disabled={locked || busy}>Pick seeds for me</button>
+            <button disabled={locked || busy || !frames}>Pick seeds for me</button>
           </form>
         </Head>
       )}
-      {!classes.length ? (
+      {!frames ? (
+        <Empty title="Add data first">
+          This project has no frames yet. Add images or video, then extract frames.
+          <br />
+          <Link className="btn" to={'/' + id + '/data'}>
+            Go to Data
+          </Link>
+        </Empty>
+      ) : review && !frame ? (
+        <Empty title="Nothing in this queue">
+          {filter === 'auto'
+            ? 'Frames appear here after auto-label has run. Nothing is waiting for review now.'
+            : 'No frame has this decision yet. Pick another queue.'}
+          {offset > 0 && (
+            <>
+              <br />
+              <button type="button" onClick={() => move(0)}>
+                Back to the first frame
+              </button>
+            </>
+          )}
+        </Empty>
+      ) : !classes.length ? (
         <Empty title="Add a class first">
           You need at least one class before you can draw boxes.
           <br />
@@ -154,10 +187,8 @@ export default function Editor({ id, classes, review = false }: Props & { review
           </Link>
         </Empty>
       ) : !frame ? (
-        <Empty title={review ? 'Nothing in this queue' : 'No seed frames yet'}>
-          {review
-            ? 'Run auto-label to fill the review queue, or pick another queue.'
-            : 'Choose how many frames to label by hand, then pick seeds.'}
+        <Empty title="No seed frames yet">
+          Choose how many frames to label by hand, then pick seeds.
           {offset > 0 && (
             <>
               <br />
@@ -296,6 +327,7 @@ function Workspace({
       }
       reset(result!)
       tell('Saved')
+      if (review) notice.show('Frame #' + frame.index + ' saved and approved')
       if (next != null) move(review && frame.status !== 'reviewed' && next > offset ? offset : next)
       await cache.invalidateQueries()
     } catch (e) {
@@ -304,8 +336,9 @@ function Workspace({
       wait(false)
     }
   }
-  async function decide(action: S['ReviewRequest']['action']) {
-    if (busy || dirty) return
+  async function decide(action: S['ReviewRequest']['action'], discard = false) {
+    if (busy || (dirty && !discard)) return
+    if (discard) reset({ ...saved, items: draft.baseline, revision: draft.revision })
     wait(true)
     try {
       await read(api.POST('/api/frames/{frame_id}/review', { params, body: { action } }))
@@ -427,13 +460,16 @@ function Workspace({
   }
   useEffect(() => {
     function key(e: KeyboardEvent) {
+      // Single letters act on the frame, so they only count while focus is in the editor or nowhere.
+      const from = e.target as Element
       if (
         busy ||
         drag ||
         e.altKey ||
         e.metaKey ||
-        e.target instanceof HTMLInputElement ||
-        e.target instanceof HTMLSelectElement
+        from instanceof HTMLInputElement ||
+        from instanceof HTMLSelectElement ||
+        (from !== document.body && !from.closest('.work'))
       )
         return
       const k = e.key.toLowerCase()
@@ -497,7 +533,7 @@ function Workspace({
               disabled={busy}
               onClick={() => save()}
             >
-              {boxes.length ? 'Save' : 'Save as empty'}
+              {boxes.length ? (review ? 'Save and approve' : 'Save') : review ? 'Approve as empty' : 'Save as empty'}
               {dirty ? ' (unsaved)' : ''}
             </button>
             {review && (
@@ -509,8 +545,15 @@ function Workspace({
                 >
                   Reopen <kbd>O</kbd>
                 </button>
-                <button type="button" disabled={dirty || busy} onClick={() => decide('reject')}>
-                  Reject <kbd>R</kbd>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => {
+                    if (!dirty) void decide('reject')
+                    else if (confirm('Discard your changes and reject this frame?')) void decide('reject', true)
+                  }}
+                >
+                  {dirty ? 'Discard and reject' : 'Reject'} <kbd>R</kbd>
                 </button>
                 <button type="button" className="primary" disabled={dirty || busy} onClick={() => decide('accept')}>
                   Accept <kbd>A</kbd>
@@ -523,7 +566,7 @@ function Workspace({
           <span>Frame #{frame.index}</span>
           <State value={frame.status} />
           {review && frame.min_score != null && <span>Lowest score {pct(frame.min_score)}</span>}
-          <span>{message || (review && dirty ? 'Save your changes before you accept or reject.' : '')}</span>
+          <span>{message || (review && dirty ? 'Saving your changes approves this frame.' : '')}</span>
         </div>
         {conflict && (
           <div className="alert" role="alert">
@@ -673,7 +716,7 @@ function Workspace({
       </section>
       <aside className="side">
         <fieldset disabled={busy}>
-          <h2>Class</h2>
+          <h2>{current ? 'Class of the selected box' : 'Class for new boxes'}</h2>
           <div className="classes">
             {classes.map((c, i) => (
               <button type="button" key={c.id} aria-pressed={selectedClass === c.id} onClick={() => pick(i)}>
@@ -736,7 +779,7 @@ function Workspace({
               ['Drag', 'Draw a box'],
               ['Click', 'Select a box, then drag to move it'],
               ['Corner', 'Drag the bottom right corner to resize'],
-              ['Esc', 'Deselect, so you can draw inside a box'],
+              ['Esc', 'Deselect, to draw a new box or pick its class'],
               ['Shift Drag', 'Move the image'],
             ]}
           />
@@ -745,14 +788,14 @@ function Workspace({
           <summary>Keyboard shortcuts</summary>
           <Keys
             rows={[
-              ['1 9', 'Pick a class, 1 to 9'],
+              ['1 9', 'Class 1 to 9, for the selected box or the next one'],
               ['N', 'New box'],
               ['E', 'Select the next box'],
               ['Del', 'Delete the selected box'],
               ['Ctrl Z', 'Undo'],
               ['Ctrl Y', 'Redo'],
-              ['Ctrl S', 'Save'],
-              ['Left Right', 'Save and change frame'],
+              ['Ctrl S', review ? 'Save and approve' : 'Save'],
+              ['Left Right', review ? 'Change frame. Unsaved edits are saved and approved' : 'Save and change frame'],
               ['+ -', 'Zoom'],
               ['I J K L', 'Move the image'],
               ...(review

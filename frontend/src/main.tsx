@@ -43,6 +43,16 @@ function Banner() {
     </div>
   )
 }
+function Demo() {
+  const health = useData(['health'], () => read(api.GET('/api/health')))
+  if (health.mode !== 'mock') return null
+  return (
+    <p className="demo">
+      <strong>Demo mode.</strong> Labels, scores, exports and model files are simulated, and all data
+      resets when the server restarts.
+    </p>
+  )
+}
 function Projects() {
   const list = useData(['projects'], () => read(api.GET('/api/projects')))
   const { run, busy } = useAction()
@@ -89,7 +99,7 @@ function Projects() {
                   {name}
                 </Link>
                 <div className="ready">
-                  <progress value={completed} max={c.frames || 1} />
+                  <progress aria-label={name + ', frames ready to train'} value={completed} max={c.frames || 1} />
                   {completed} of {c.frames || 0} frames ready to train
                 </div>
               </div>
@@ -167,7 +177,7 @@ function Live({ job }: { job: S['Job'] }) {
     <div className="job" role="status">
       <strong>{work[job.kind] || job.kind}</strong>
       <span>{offline ? 'Connection lost, retrying' : value.message || jobs[value.status]}</span>
-      <progress value={value.progress} />
+      <progress aria-label={(work[job.kind] || job.kind) + ' progress'} value={value.progress} />
       <span className="num">{pct(value.progress)}</span>
       <button
         type="button"
@@ -220,23 +230,29 @@ function Project() {
       }),
     ),
   )
+  const assets = useData([id, 'assets'], () =>
+    read(api.GET('/api/projects/{project_id}/assets', { params })),
+  )
   const trained = runs.filter((r) => r.status === 'succeeded').length
+  // A step is done when nothing is left for it to do, not because it ran once.
+  const waiting = assets.filter((a) => !a.frame_count).length
+  const machine = Math.max(0, (c.unlabeled || 0) - seeds.total)
+  const labeled = !!c.frames && !machine
   const done = [
-    !!c.frames,
+    !!c.frames && !waiting,
     !!classes.length,
     !!c.seeds && !seeds.total,
-    history.some((j) => j.kind === 'autolabel' && j.status === 'succeeded') ||
-      !!(c.auto || c.reviewed || c.rejected),
-    !c.auto && !!(c.reviewed || c.rejected),
+    labeled,
+    !c.auto && !!(c.reviewed || c.rejected || labeled),
     !!trained,
     !!trained,
   ]
   const some = (n = 0, word = '') => n + ' ' + word + (n === 1 ? '' : 's')
   const hints = [
-    some(c.frames, 'frame'),
+    waiting ? some(waiting, 'file') + ' to extract' : some(c.frames, 'frame'),
     some(classes.length, 'class').replace('classs', 'classes'),
     c.seeds ? c.seeds - seeds.total + ' of ' + some(c.seeds, 'seed') : 'No seeds yet',
-    (c.unlabeled || 0) + ' unlabeled',
+    machine + ' to label',
     (c.auto || 0) + ' to review',
     some(runs.length, 'run'),
     trained ? trained + ' trained' : 'No model yet',
@@ -289,9 +305,10 @@ function Project() {
             ))}
           </div>
         )}
+        <Demo />
+        <Banner />
       </div>
       <main className="page">
-        <Banner />
         {history[0]?.status === 'failed' && (
           <div className="alert" role="alert">
             The last job failed. {history[0].error || history[0].message}
@@ -301,9 +318,9 @@ function Project() {
           {[
             <Data {...props} />,
             <Interview {...props} />,
-            <Editor {...props} />,
-            <Auto {...props} counts={c} />,
-            <Editor {...props} review />,
+            <Editor {...props} frames={c.frames || 0} />,
+            <Auto {...props} counts={c} pending={seeds.total} />,
+            <Editor {...props} frames={c.frames || 0} review />,
             <Train {...props} />,
             <Results {...props} runs={runs} />,
           ][current] || <Empty title="This step does not exist">Pick a step from the rail above.</Empty>}
@@ -315,16 +332,19 @@ function Project() {
 function Home() {
   return (
     <>
-      <header className="bar">
-        <div>
-          <Link className="brand" to="/" aria-label="AL&T, all projects">
-            AL&T
-          </Link>
-          <span className="muted">Auto Label & Training</span>
-        </div>
-      </header>
-      <main className="page">
+      <div className="top">
+        <header className="bar">
+          <div>
+            <Link className="brand" to="/" aria-label="AL&T, all projects">
+              AL&T
+            </Link>
+            <span className="muted">Auto Label & Training</span>
+          </div>
+        </header>
+        <Demo />
         <Banner />
+      </div>
+      <main className="page">
         <Boundary>
           <Projects />
         </Boundary>

@@ -31,6 +31,7 @@ export function Data({ id }: Props) {
       }),
     ),
   )
+  const health = useData(['health'], () => read(api.GET('/api/health')))
   const [files, set] = useState<{ name: string; value: number; error?: string }[]>([])
   const [sending, send] = useState(false)
   const { run, busy } = useAction()
@@ -112,7 +113,7 @@ export function Data({ id }: Props) {
           {files.map((f, i) => (
             <li key={i}>
               <span className="grow name">{f.name}</span>
-              <progress value={f.value} />
+              <progress aria-label={'Upload of ' + f.name} value={f.value} />
               <span className="num">{f.error || pct(f.value)}</span>
             </li>
           ))}
@@ -256,7 +257,10 @@ export function Data({ id }: Props) {
       </section>
       <section>
         <h2>Export dataset</h2>
-        <p className="help">Download the frames and their labels to use outside AL&T.</p>
+        <p className="help">
+          Download the frames and their labels to use outside AL&T.
+          {health.mode === 'mock' && ' In demo mode the archive holds a sample file only.'}
+        </p>
         <div className="row">
           {(['coco', 'yolo'] as const).map((format) => (
             <a
@@ -629,7 +633,7 @@ function Candidates({
     </form>
   )
 }
-type AutoProps = Props & { counts: S['ProjectCounts'] }
+type AutoProps = Props & { counts: S['ProjectCounts']; pending: number }
 export function Auto(props: AutoProps) {
   const { id } = props
   const params = path(id)
@@ -646,7 +650,7 @@ export function Auto(props: AutoProps) {
       <Thresholds key={cal?.id} cal={cal} {...props}>
         <button
           type="button"
-          disabled={busy}
+          disabled={busy || !props.classes.length}
           onClick={() =>
             run(() => read(api.POST('/api/projects/{project_id}/calibrations', { params, body: {} })))
           }
@@ -661,6 +665,7 @@ function Thresholds({
   id,
   classes,
   counts,
+  pending,
   cal,
   children,
 }: AutoProps & { cal: S['Calibration'] | null; children: ReactNode }) {
@@ -669,7 +674,9 @@ function Thresholds({
   const loop = search.get('engine') === 'active_loop'
   const [engine, set] = useState<S['AutoLabelEngine']>(loop || !cal ? 'active_loop' : cal.recommendation)
   const active = cal?.recommendation === 'active_loop'
-  const { unlabeled = 0, auto = 0 } = counts
+  const { auto = 0 } = counts
+  // Seed frames still waiting for a person are never labeled by the machine.
+  const unlabeled = Math.max(0, (counts.unlabeled || 0) - pending)
   const [override, toggle] = useState<boolean>()
   const relabel = auto > 0 && (override ?? (loop || !unlabeled))
   const total = unlabeled + (relabel ? auto : 0)
@@ -687,9 +694,11 @@ function Thresholds({
                 engine,
                 calibration_id: engine === 'zero_shot' ? cal?.id : null,
                 relabel_auto: relabel,
-                thresholds: Object.fromEntries(
-                  calibrated.map((c) => [c.class_id, Number(data.get(c.class_id))]),
-                ),
+                // The active loop sets its own thresholds, so the calibrated ones only go with zero-shot.
+                thresholds:
+                  engine === 'zero_shot'
+                    ? Object.fromEntries(calibrated.map((c) => [c.class_id, Number(data.get(c.class_id))]))
+                    : {},
               },
             }),
           ),
@@ -737,6 +746,8 @@ function Thresholds({
       </p>
       <p className="help">
         {unlabeled} have no labels yet. Your own labels and reviewed frames stay as they are.
+        {pending > 0 &&
+          ' ' + pending + ' seed ' + (pending === 1 ? 'frame is' : 'frames are') + ' skipped until you label them on the Label step.'}
       </p>
       <label className="tick">
         <input

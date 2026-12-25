@@ -161,6 +161,23 @@ def test_autolabel_stays_inside_its_project(client):
     assert (refused.status_code, refused.json()["code"]) == (422, "invalid")
 
 
+def test_seed_frames_wait_for_a_person(client):
+    project = ok(client.post("/api/projects", json={"name": "Seeds"}), 201)["id"]
+    base = f"/api/projects/{project}"
+    ok(client.post(f"{base}/assets", files={"file": ("cam.mp4", b"video")}), 201)
+    finish(client, ok(client.post(f"{base}/extract", json={"fps": 1}), 202))
+    label = ok(client.post(f"{base}/classes", json={"name": "person"}), 201)["id"]
+    first, *rest = ok(client.post(f"{base}/seeds", json={"count": 3}))
+    item = {"class_id": label, "bbox": [10, 10, 40, 40]}
+    ok(client.put(f"/api/frames/{first['id']}/annotations", json={"revision": first["revision"], "items": [item]}))
+
+    finish(client, ok(client.post(f"{base}/autolabel", json={"engine": "active_loop"}), 202))
+
+    counts = ok(client.get(base))["counts"]
+    assert (counts["unlabeled"], counts["auto"]) == (len(rest), counts["frames"] - 3)
+    assert {ok(client.get(f"/api/frames/{f['id']}"))["status"] for f in rest} == {"unlabeled"}
+
+
 def test_stream_replays_and_resumes(client):
     project = demo(client)["id"]
     job = next(j for j in ok(client.get(f"/api/projects/{project}/jobs")) if j["kind"] == "train")

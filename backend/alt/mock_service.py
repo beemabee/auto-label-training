@@ -634,8 +634,10 @@ class MockService:
             wanted = {s.FrameStatus.unlabeled} | ({s.FrameStatus.auto} if body.relabel_auto else set())
 
             def open_to_engine(frame: s.Frame) -> bool:
-                """A reopened frame is `auto` again, but boxes a person saved on it still belong to that person."""
-                return frame.status in wanted and frame.id not in self.human_edited
+                """A reopened frame is `auto` again, but boxes a person saved on it still belong to that person.
+                Seed frames wait for a person too: labeling them by machine would make the seed count lie."""
+                pending_seed = frame.is_seed and frame.status == s.FrameStatus.unlabeled
+                return frame.status in wanted and frame.id not in self.human_edited and not pending_seed
 
             frames = [f for f in self._project_frames(project_id) if open_to_engine(f)]
             if not frames:
@@ -699,7 +701,9 @@ class MockService:
     def training_options(self, project_id: str) -> s.TrainingOptions:
         self.get_project(project_id)
         spec = self.specs[project_id]
-        if spec.deploy_target in (s.DeployTarget.edge, s.DeployTarget.cpu) or spec.priority == s.Priority.speed:
+        if spec.deploy_target in (s.DeployTarget.edge, s.DeployTarget.cpu):
+            model, reason = "rfdetr-nano", "The model will run on an edge device or a CPU, so the smallest one fits."
+        elif spec.priority == s.Priority.speed:
             model, reason = "rfdetr-nano", "Your answers put speed first."
         elif spec.priority == s.Priority.accuracy:
             model, reason = "rfdetr-medium", "Your answers put accuracy first."
@@ -837,7 +841,7 @@ class MockService:
         if name not in {a.name for a in self.run_report(run_id).artifacts}:
             raise NotFound("File not found")
         path = self.dir / f"{run_id}-{name}"
-        path.write_text("File contoh dari server mock.\n", encoding="utf-8")
+        path.write_text("Sample file from the mock server. It is not a trained model.\n", encoding="utf-8")
         return path
 
     def start_prediction(self, run_id: str, filename: str, content: BinaryIO) -> s.Prediction:

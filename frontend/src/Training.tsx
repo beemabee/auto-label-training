@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { useNavigate } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import {
   api,
   read,
@@ -62,13 +62,21 @@ export function Train({ id, classes }: Props) {
     <>
       <Head
         title="Train"
-        lead="Train a detector on every frame you labeled or approved. The defaults are chosen from your answers and this computer."
+        lead="Train a detector on every frame you labeled or approved. The defaults are chosen from your answers on the Classes step."
       />
-      {warnings?.map((w) => (
-        <p className="note" role="alert" key={w}>
-          {w}
+      {trainable_frames < 3 ? (
+        <p className="note" role="alert">
+          Training needs at least 3 frames you labeled or approved. You have {trainable_frames}.{' '}
+          <Link to={'/' + id + '/label'}>Label seed frames</Link> or{' '}
+          <Link to={'/' + id + '/review'}>review auto-labeled frames</Link>.
         </p>
-      ))}
+      ) : (
+        warnings?.map((w) => (
+          <p className="note" role="alert" key={w}>
+            {w}
+          </p>
+        ))
+      )}
       <div className="pick">
         <div>
           <h2>{recommended?.label}</h2>
@@ -76,7 +84,12 @@ export function Train({ id, classes }: Props) {
             {reason} {trainable_frames} frames are ready to train. Licence: {recommended?.license}.
           </p>
         </div>
-        <button type="button" className="primary large" disabled={busy} onClick={() => start(defaults)}>
+        <button
+          type="button"
+          className="primary large"
+          disabled={busy || trainable_frames < 3}
+          onClick={() => start(defaults)}
+        >
           Start training
         </button>
       </div>
@@ -406,6 +419,7 @@ function Report({
     read(api.GET('/api/runs/{run_id}/predictions', { params })),
   )
   const { run, busy } = useAction()
+  const demo = useData(['health'], () => read(api.GET('/api/health'))).mode === 'mock'
   const { labels, matrix } = report.confusion
   const [index, set] = useState(0)
   const frame = previews[index]
@@ -445,6 +459,7 @@ function Report({
       <div className="columns" style={{ marginTop: 'var(--space-xl)' }}>
         <section>
           <h2>Downloads</h2>
+          {demo && <p className="help">In demo mode these are placeholder files, not a trained model.</p>}
           <ul className="ruled">
             {report.artifacts.map((a) => (
               <li key={a.name}>
@@ -459,6 +474,7 @@ function Report({
         </section>
         <section>
           <h2>Try the model</h2>
+          {demo && <p className="help">In demo mode your file comes back unchanged, with no boxes drawn.</p>}
           <label className="field">
             New image or video
             <input
