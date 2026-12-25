@@ -35,11 +35,40 @@ dan 19 di tabel atas berlaku setelah perbaikan ini.
 |---|---|---|---|
 | P1 nomor 1 | Pembersih bisa menghapus unggahan yang sudah sah | **Diperbaiki** | File yang sedang ditulis dimiliki penulisnya tanpa batas waktu. Menerbitkan dan menghapus saling mengunci di satu transaksi. Umur ZIP dihitung sejak selesai. Tes: `test_a_slow_writer_keeps_its_file`, `test_a_cleaner_that_is_already_busy_leaves_a_finished_upload_alone`, `test_a_file_given_to_the_cleaner_is_never_published`, `test_files_of_a_server_that_died_are_cleaned_up_at_the_next_start`, `test_an_export_is_kept_for_an_hour_after_it_was_finished`. |
 | P1 nomor 2 | Dua pembersih bisa menghilangkan perintah hapus | **Diperbaiki** | Id acak dan klaim per operasi. Versi database naik ke 2, dengan migrasi. Tes: `test_a_late_cleaner_does_not_touch_a_newer_order`, `test_a_postponed_delete_belongs_to_whoever_claimed_it_last`, `test_a_cleaner_that_dies_leaves_its_work_to_the_next`, `test_a_database_of_the_previous_version_is_upgraded`. |
-| P2 nomor 3 | Proses anak hidup lebih lama dari job | **Diperbaiki, belum dijalankan di Windows** | Pohon proses diikat sejak awal, dan antrian menunggu sampai kosong. Tes: `test_children_of_a_job_that_exits_at_once_do_not_outlive_it`, `test_the_next_job_waits_for_a_process_that_does_not_stop`. Untuk Job Object di Windows hanya ukuran strukturnya yang diuji. |
+| P2 nomor 3 | Proses anak hidup lebih lama dari job | **Diperbaiki sebagian, belum dijalankan di Windows** | Anak biasa dihentikan, dan antrian menunggu sampai kosong. Dua batas tersisa ada di [celah yang diketahui](#celah-yang-diketahui). Tes: `test_children_of_a_job_that_exits_at_once_do_not_outlive_it`, `test_the_next_job_waits_for_a_process_that_does_not_stop`. Untuk Job Object di Windows hanya ukuran strukturnya yang diuji. |
 | P2 nomor 4 | Pembatalan tetap menerbitkan frame | **Diperbaiki** | Diperiksa di baris job dalam transaksi penerbitan. Tes: `test_7_a_cancel_just_before_publishing_publishes_nothing`, `test_7_a_cancel_just_before_boxes_are_written_writes_none`. |
 | P2 nomor 5 | Kalibrasi usang lolos di antrian | **Diperbaiki** | Dasar kalibrasi disimpan di job dan diperiksa lagi. Tes: `test_14_a_change_while_the_job_waits_stops_it_before_the_engine`, `test_14_a_change_while_the_engine_runs_stops_the_writing`. |
 | P2 nomor 6 | Filter duplikat membuang frame berisi orang | **Menunggu keputusan owner** | Belum diubah. Pengukuran reviewer: orang setinggi 80 px terbuang di 171 dari 180 posisi, dan 320 px di 80 dari 180. |
 | Tes tambahan | ZIP yang masih dibaca, dan commit gagal karena disk penuh | **Ditambahkan** | Tes: `test_an_export_that_is_still_being_read_stays_readable`, `test_a_failed_commit_on_a_full_disk_leaves_no_file_and_no_row`, `test_sqlite_out_of_space_is_a_clear_message`. Yang kedua menemukan bahwa commit gagal meninggalkan file sampai satu jam dan membalas galat umum; sekarang file langsung dihapus dan pesannya jelas. |
+
+## Perbaikan setelah review ketiga
+
+Codex memeriksa ulang commit a5c54f1. Nomor 1, 2, dan 4 dari review kedua dinyatakan tertutup.
+
+| Tingkat | Masalah | Hasil | Yang dikerjakan |
+|---|---|---|---|
+| P1 | Perintah hapus hilang bila pemeriksaan file gagal | **Diperbaiki** | Hanya "file tidak ditemukan" yang dianggap sudah terhapus. Bila akses ditolak atau disk bermasalah, catatannya tetap ada dan dicoba lagi. Tes: `test_a_file_that_cannot_be_checked_is_tried_again`. |
+| P2 | Job zero-shot dari versi lama melewati pemeriksaan kalibrasi | **Diperbaiki** | Job zero-shot tanpa dasar kalibrasi ditolak dengan pesan untuk kalibrasi ulang. Active loop tetap berjalan. Tes: `test_14_a_job_from_before_the_upgrade_needs_a_new_calibration`. |
+| P2 | Di Linux, anak yang membuat sesi sendiri bisa lolos | **Batas yang dicatat** | Janji di `ARCHITECTURE.md` dipersempit. Kode tidak diubah. |
+| P2 | Di Windows, ada celah sebelum proses masuk Job Object | **Celah yang dicatat** | Hasil baca kode, belum direproduksi. Kode tidak diubah, karena tidak bisa dijalankan di sini. |
+| Tambahan | Job yang macet sambil memegang kunci tulis SQLite tidak bisa dibatalkan | **Diperbaiki** | Ditemukan saat sebuah tes macet, lalu direproduksi: pembatalan gagal setelah 30 detik dan worker tidak pernah tahu. Sekarang permintaan batal juga ditulis sebagai file, dan worker mematikan job tanpa perlu menulis ke database. Tes: `test_a_job_that_hangs_with_the_write_lock_can_be_canceled`. |
+
+### Celah yang diketahui
+
+- **Linux:** proses anak yang membuat sesi sendiri lalu ditinggal induknya sebelum pemeriksaan pertama (0,5 detik) tidak
+  ditemukan, jadi bisa tetap hidup saat job berikutnya mulai. Reviewer berhasil mereproduksinya. Sebelum engine dipasang,
+  pastikan engine itu tidak melepas anaknya ke sesi lain.
+- **Windows:** proses job dibuat dalam keadaan tertangguh, lalu dimasukkan ke Job Object. Bila worker dimatikan paksa tepat
+  di antara dua langkah itu, proses tertangguh bisa tertinggal. Ia belum menjalankan kode apa pun dan belum memegang
+  `job.lock`. Saran reviewer: pasang Job Object saat proses dibuat, dengan
+  [`PROC_THREAD_ATTRIBUTE_JOB_LIST`](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-updateprocthreadattribute).
+  Kerjakan di PC Windows, supaya bisa langsung diuji.
+- **Job macet sambil memegang kunci tulis:** sampai user menekan Cancel, data masih bisa dibaca, tetapi setiap
+  penyimpanan gagal setelah menunggu 30 detik dengan galat umum. Menghapus project juga gagal. Worker tidak mematikan job
+  itu sendiri, karena ia tidak tahu proses mana yang memegang kunci. Setelah Cancel, job dimatikan dalam sekitar 10 detik.
+
+Daftar periksa untuk PC Windows ada di
+[SETUP_WINDOWS.md](../SETUP_WINDOWS.md#daftar-periksa-sebelum-engine-gpu-dipakai).
 
 ## Usulan perubahan kontrak
 

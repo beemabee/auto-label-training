@@ -20,7 +20,7 @@ from .db import Database, JobRow
 from .job_runner import JOB_LOCK
 from .jobs import JobLost, claim, finish, owned, recover
 from .processes import ProcessTree, descendants, exit_with_parent, kill_all, module_command, start_module
-from .storage import JOB, ProcessLock, Storage, empty_trash, release
+from .storage import JOB, ProcessLock, Storage, cancel_marker, empty_trash, release
 
 WORKER_LOCK = "worker.lock"
 IDLE_SECONDS = 0.3
@@ -48,6 +48,7 @@ def supervise(db: Database, job: JobRow, data_dir: Path) -> None:
             *("--parent-pid", str(os.getpid())),
         )
     )
+    marker = cancel_marker(data_dir, job.id)
     asked_at: float | None = None
     while True:
         try:
@@ -59,7 +60,8 @@ def supervise(db: Database, job: JobRow, data_dir: Path) -> None:
         with db.read() as session:
             row = session.get(JobRow, job.id)
             stop = row is None or row.cancel_requested or row.attempt != job.attempt
-        if stop and asked_at is None:
+        # Nothing up to the kill may write to the database: the job could be hanging with the write lock.
+        if (stop or marker.exists()) and asked_at is None:
             asked_at = time.monotonic()
         if asked_at is not None and time.monotonic() - asked_at > CANCEL_GRACE_SECONDS:
             break
@@ -69,17 +71,17 @@ def supervise(db: Database, job: JobRow, data_dir: Path) -> None:
         print("A process of the last job does not stop. The next job waits for it.", file=sys.stderr)
     code = tree.process.wait()
     tree.close()
-    settle(db, job, code)
+    settle(db, job, code, canceled=asked_at is not None)
 
 
-def settle(db: Database, job: JobRow, code: int) -> None:
+def settle(db: Database, job: JobRow, code: int, canceled: bool) -> None:
     """A process that crashed or was killed could not clean up or report its end, so do it here."""
     with db.write() as session:
         release(session, JOB)
     try:
         with db.write() as session:
             row = owned(session, job.id, job.attempt)
-            if row.cancel_requested:
+            if row.cancel_requested or canceled:
                 finish(session, row, s.JobStatus.canceled, "Canceled")
             else:
                 error = f"The job process ended unexpectedly (exit code {code}). The server window may say more."

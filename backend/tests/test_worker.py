@@ -7,6 +7,7 @@ import io
 import subprocess
 import sys
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 import psutil
@@ -148,11 +149,47 @@ def test_a_job_that_ignores_cancel_is_killed(quiet, folder, monkeypatch):
     thread.start()
     wait_for(lambda: running(quiet, run.job_id), what="training to start")
     [child] = job_processes(folder)
-    child.suspend()  # hangs, like a stuck GPU driver
+    with quiet.db.write():  # so that it does not freeze with the write lock in its hands, which would block us too
+        child.suspend()  # hangs, like a stuck GPU driver
+        wait_for(lambda: child.status() == psutil.STATUS_STOPPED, 5, "the job process to freeze")
     quiet.cancel_job(run.job_id)
     thread.join(20)
     assert not thread.is_alive() and not job_processes(folder)
     assert (quiet.get_job(run.job_id).status, ends(quiet, run.job_id)) == ("canceled", 1)
+
+
+HOLDS_THE_LOCK = """
+import pathlib, sqlite3, sys, time
+db = sqlite3.connect(sys.argv[1], isolation_level=None)
+db.execute("BEGIN IMMEDIATE")
+pathlib.Path(sys.argv[2]).touch()
+time.sleep(60)
+"""
+
+
+def test_a_job_that_hangs_with_the_write_lock_can_be_canceled(quiet, folder, monkeypatch):
+    """Nobody can write while it hangs, so the request to stop it must not depend on a write."""
+    monkeypatch.setattr(worker, "CANCEL_GRACE_SECONDS", 1)
+    project = quiet.create_project(s.ProjectCreate(name="p")).id
+    with quiet.db.write() as session:
+        q.enqueue(session, project, s.JobKind.suggest, {})
+        job = q.claim(session)
+    held = folder / "held"
+    command = [sys.executable, "-c", HOLDS_THE_LOCK, str(folder / "alt.db"), str(held)]
+    monkeypatch.setattr(worker, "module_command", lambda *_: command)
+    thread = threading.Thread(target=worker.supervise, args=(quiet.db, job, folder), daemon=True)
+    thread.start()
+    wait_for(held.exists, what="the job to take the lock")
+    assert quiet.get_job(job.id).status == "running"  # reading still works
+    started = time.monotonic()
+    assert quiet.cancel_job(job.id).status in ("running", "canceled")
+    assert time.monotonic() - started < 15
+    thread.join(10)
+    assert not thread.is_alive()
+    assert (quiet.get_job(job.id).status, ends(quiet, job.id)) == ("canceled", 1)
+    quiet.create_project(s.ProjectCreate(name="writing works again"))
+    with pytest.raises(Conflict):
+        quiet.cancel_job(job.id)
 
 
 ORPHAN = """
@@ -173,10 +210,10 @@ def test_children_of_a_job_that_exits_at_once_do_not_outlive_it(db, folder, monk
     settled_with = []
     original = worker.settle
 
-    def settle(*args):
+    def settle(*args, **options):
         children = [int(pid) for pid in pids.read_text().split()]
         settled_with.extend(pid for pid in children if psutil.pid_exists(pid) and not gone(psutil.Process(pid)))
-        original(*args)
+        original(*args, **options)
 
     monkeypatch.setattr(worker, "settle", settle)
     worker.supervise(db, job, folder)

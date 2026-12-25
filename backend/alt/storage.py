@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import stat
 from contextlib import suppress
 from datetime import timedelta
 from pathlib import Path
@@ -45,15 +46,20 @@ class Storage:
         return "/".join(("projects", project_id, *parts))
 
     def remove(self, relative: str) -> bool:
-        """True when nothing is left. Windows refuses while a reader has the file open: try again later."""
+        """True only when it is certain that nothing is left. Otherwise try again later: Windows refuses while a
+        reader has the file open, and a disk or its permissions can fail for a moment."""
         path = self.path(relative)
         if self.root / "projects" not in path.resolve().parents:
             raise ValueError(f"refusing to delete outside the data folder: {relative}")
         for _ in range(100):
-            if not path.exists():
-                return True
             try:
-                if path.is_dir():
+                mode = path.lstat().st_mode  # not `exists`, which also says no when access is denied
+            except FileNotFoundError:
+                return True
+            except OSError:
+                return False
+            try:
+                if stat.S_ISDIR(mode):
                     shutil.rmtree(path)
                 else:
                     path.unlink()
@@ -143,6 +149,13 @@ def empty_trash(db: Database, storage: Storage, claim: str | None = None) -> int
         session.execute(delete(TrashRow).where(mine, TrashRow.id.in_(gone)))
         session.execute(update(TrashRow).where(mine, TrashRow.id.in_(stuck)).values(after=now() + RETRY_DELETE))
     return len(stuck)
+
+
+def cancel_marker(data_dir: Path, job_id: str) -> Path:
+    """Says the same as `jobs.cancel_requested` while the server is still trying to write that. A job process that
+    hangs with SQLite's write lock blocks every write, and the worker has to hear of the request to end it.
+    The folder is emptied when the server starts."""
+    return data_dir / "tmp" / f"cancel-{job_id}"
 
 
 class ProcessLock:

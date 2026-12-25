@@ -11,7 +11,7 @@ import zipfile
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import delete, event, insert, update
-from support import add_images, drain, frames, jpeg, save, write_video
+from support import add_images, back_to_version_1, drain, frames, jpeg, save, write_video
 
 from alt import engine_registry, media, tasks
 from alt import jobs as q
@@ -666,6 +666,38 @@ def test_14_a_change_while_the_engine_runs_stops_the_writing(service, project, l
     assert job.status == "failed" and "Run calibration again" in job.error
     # The first frame was written while the calibration still held.
     assert [f.status for f in frames(service, project)] == ["labeled", "auto", "unlabeled"]
+
+
+@pytest.mark.parametrize("interrupted", [False, True], ids=["queued", "running"])
+@pytest.mark.parametrize("engine", ["zero_shot", "active_loop"])
+def test_14_a_job_from_before_the_upgrade_needs_a_new_calibration(service, project, labeler, engine, interrupted):
+    """Version 1 did not store in the job what its calibration was based on."""
+    label = class_id(service, project)
+    _, calibration = calibrated(service, project, [label])
+    chosen = calibration if engine == "zero_shot" else None
+    job = service.start_autolabel(project, s.AutoLabelRequest(engine=engine, calibration_id=chosen))
+    with service.db.write() as session:
+        row = session.get(JobRow, job.id)
+        row.params = {k: v for k, v in row.params.items() if k not in ("basis", "calibration_id")}
+        if interrupted:
+            assert q.claim(session).id == job.id
+        back_to_version_1(session)
+    service.close()
+
+    again = RealService(service.storage.root, run_worker=False)
+    try:
+        again.update_class(label, s.ClassUpdate(prompts=["worker"]))
+        with again.db.write() as session:
+            assert q.recover(session) == interrupted
+        [job] = drain(again)
+        found = [f.status for f in frames(again, project)]
+        if engine == "zero_shot":
+            assert job.status == "failed" and "Run calibration again" in job.error
+            assert found == ["labeled", "unlabeled", "unlabeled"]
+        else:
+            assert job.status == "succeeded" and found == ["labeled", "auto", "auto"]
+    finally:
+        again.close()
 
 
 def test_14_relabeling_some_classes_keeps_boxes_of_the_others(service, project, labeler):

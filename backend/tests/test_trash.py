@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import os
 import sqlite3
 import threading
 import zipfile
@@ -12,14 +13,14 @@ from pathlib import Path
 
 import pytest
 from sqlalchemy import select
-from support import add_images, drain, frames, jpeg, save
+from support import add_images, back_to_version_1, drain, frames, jpeg, save
 
 from alt import media, real_service, storage
 from alt import schemas as s
 from alt.db import SCHEMA_VERSION, AssetRow, Database, ProjectRow, TrashRow, now
 from alt.real_service import RealService
 from alt.service import Conflict
-from alt.storage import JOB, SERVER, discard, empty_trash, release, reserve
+from alt.storage import JOB, SERVER, abandon, discard, empty_trash, release, reserve
 
 BOX = [10.0, 10.0, 50.0, 60.0]
 
@@ -315,6 +316,43 @@ def test_deleting_a_folder_somebody_else_deletes_too_removes_all_of_it(service, 
     assert service.storage.remove("projects/A") and not folder.exists()
 
 
+@pytest.mark.parametrize("kind", ["file", "folder"])
+@pytest.mark.parametrize("order", ["empty_trash", "abandon"])
+def test_a_file_that_cannot_be_checked_is_tried_again(service, monkeypatch, clock, kind, order):
+    """Access denied is not the same as gone: `Path.exists` answers False to both."""
+    path = target = service.storage.path("projects/A")
+    if kind == "folder":
+        target.mkdir(parents=True)
+        path = target / "000001.jpg"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"x")
+    with service.db.write() as session:
+        if order == "abandon":
+            reserve(session, "projects/A", SERVER)
+        else:
+            claim = discard(session, "projects/A")
+
+    def denied(original):
+        def check(name, *args, **options):
+            if name in (target, str(target)):
+                raise PermissionError(13, "Access is denied", str(target))
+            return original(name, *args, **options)
+
+        return check
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "stat", denied(os.stat))
+        patch.setattr(os, "lstat", denied(os.lstat))
+        if order == "abandon":
+            abandon(service.db, service.storage, "projects/A")
+        else:
+            assert empty_trash(service.db, service.storage, claim) == 1
+    assert path.exists() and list(trash(service)) == ["projects/A"]
+    clock(minutes=1)
+    assert empty_trash(service.db, service.storage) == 0
+    assert not target.exists() and trash(service) == {}
+
+
 # --------------------------------------------------------------------------- the database itself
 
 
@@ -364,13 +402,10 @@ def test_a_database_of_the_previous_version_is_upgraded(tmp_path):
     old = Database(path)
     with old.write() as session:
         session.add(ProjectRow(id="p", name="kept"))
+        back_to_version_1(session)
         run = session.connection().exec_driver_sql
-        run("DROP TABLE trash")
-        run("CREATE TABLE trash (id INTEGER NOT NULL PRIMARY KEY, path VARCHAR NOT NULL, after DATETIME NOT NULL)")
-        run("CREATE INDEX ix_trash_after ON trash (after)")
         run("INSERT INTO trash (path, after) VALUES ('projects/a', '2026-12-24 10:00:00.000000')")
         run("INSERT INTO trash (path, after) VALUES ('projects/b', '2026-12-24 11:00:00.000000')")
-        run("PRAGMA user_version = 1")
     old.close()
     for _ in range(2):  # the second time there is nothing left to upgrade
         db = Database(path)

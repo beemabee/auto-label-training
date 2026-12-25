@@ -40,7 +40,8 @@ flowchart LR
 3. Engine melapor lewat `JobContext`; worker menambah baris `job_events`.
 4. API meneruskan `job_events` ke browser lewat SSE. Browser yang terputus melanjutkan dari `Last-Event-ID`.
 5. Pembatalan ditandai di `jobs.cancel_requested` dan diperiksa engine tiap batch. Job yang tidak berhenti dalam
-   10 detik dimatikan bersama semua proses yang ia mulai.
+   10 detik dimatikan bersama semua proses yang ia mulai. Permintaan yang sama ditaruh sebentar sebagai file di `tmp/`,
+   supaya worker tetap bisa mematikan job yang macet sambil memegang kunci tulis database.
 
 ### Proses
 
@@ -52,8 +53,14 @@ antar proses hanya id dan folder data, karena Windows memulai proses dari nol.
   mati, apa pun sebabnya. Heartbeat tidak dipakai, karena ikut berhenti saat PC tidur.
 - **Setiap job punya nomor percobaan** (`jobs.attempt`). Tulisan dari percobaan lama ditolak.
 - **Bila proses induk mati**, worker dan job berhenti sendiri dalam sekitar satu detik.
-- **Job berikutnya menunggu seluruh pohon proses berhenti**, termasuk proses anak yang ditinggal mati oleh induknya. Di
-  Windows pohon itu diikat dengan Job Object sebelum kode job berjalan (`windows_job.py`); di Linux dengan process group.
+- **Job berikutnya menunggu proses yang diawasi berhenti**, termasuk proses anak yang ditinggal mati oleh induknya. Di
+  Linux yang diawasi adalah process group milik job, ditambah turunan yang terlihat saat pemeriksaan tiap 0,5 detik. Di
+  Windows (belum pernah dijalankan) semua proses di dalam Job Object, yang dipasang sebelum kode job berjalan
+  (`windows_job.py`).
+- **Batas pengawasan itu:** di Linux, proses anak yang membuat sesi sendiri (`start_new_session`) lalu ditinggal induknya
+  sebelum pemeriksaan pertama masih bisa lolos. Engine tidak boleh melepas anaknya seperti itu. Di Windows ada celah
+  singkat sebelum Job Object terpasang: lihat
+  [celah yang diketahui](reviews/2026-12-25-backend-phase1-outcomes.md#celah-yang-diketahui).
 - **Pembatalan diperiksa di baris job**, di dalam transaksi yang menerbitkan frame, kotak, atau hasil akhir.
 - **Hasil, status akhir, dan satu event `end`** disimpan dalam satu transaksi.
 
@@ -83,7 +90,7 @@ data/
 
 - Path di database relatif terhadap folder data. Semua file satu project ada di satu folder.
 - Yang akan dihapus dicatat di tabel `trash` dalam transaksi yang sama dengan penghapusan barisnya. File yang masih
-  dibuka di Windows dicoba lagi tiap 30 detik. File setengah jadi juga tercatat di sana sampai selesai.
+  dibuka di Windows, atau yang sedang tidak bisa diakses, dicoba lagi tiap 30 detik. File setengah jadi juga tercatat di sana sampai selesai.
 - File setengah jadi milik proses yang menulisnya (`trash.writer`), tanpa batas waktu. Pembersih baru boleh menghapusnya
   setelah penulisnya melepas, atau setelah proses itu terbukti mati karena kunci filenya bebas. Menerbitkan file gagal
   dengan pesan yang jelas bila catatannya sudah diserahkan ke pembersih.
@@ -133,7 +140,7 @@ Prompt terbaik tiap class dinilai sekali lagi bersama-sama, seperti saat auto-la
 skor berbeda bila promptnya digabung. Kalibrasi yang dibuat sebelum seed, prompt, atau ukuran object minimum berubah
 ditolak, dan user diminta menjalankannya lagi. Dasar kalibrasi ikut disimpan di job, lalu diperiksa lagi sebelum engine
 berjalan dan sebelum tiap frame ditulis. Bila berubah di tengah jalan, job berhenti dengan status `failed`; frame yang
-sudah ditulis sebelum perubahan tetap ada.
+sudah ditulis sebelum perubahan tetap ada. Job zero-shot dari database versi 1 tidak membawa dasar itu, jadi ditolak.
 
 Prompt dan threshold dipilih pada seed yang sama dengan yang dipakai menilai, jadi angkanya cenderung terlalu bagus.
 UI harus menyebutnya sebagai perkiraan.

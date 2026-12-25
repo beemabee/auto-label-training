@@ -278,11 +278,14 @@ def autolabel(task: Task) -> Outcome:
     params = task.job.params
     prompts, limits = params["prompts"], params["limits"]
     allowed = open_to_engine(params["relabel_auto"])
-    basis = params.get("basis")  # zero-shot only: what the prompts and limits were measured on
+    calibrated = params["engine"] == s.AutoLabelEngine.zero_shot
+    basis = params.get("basis")  # what the prompts and limits were measured on
+    if calibrated and not basis:  # queued by database version 1, so there is no telling whether it still holds
+        raise JobFailed("This job was queued by an older version of AL&T. Run calibration again.")
 
     def check_calibration(session: Session) -> None:
         """A person may change seeds, prompts or answers while this job waits or runs."""
-        if basis and not still_calibrated(session, task.job.project_id, basis, list(prompts)):
+        if calibrated and not still_calibrated(session, task.job.project_id, basis, list(prompts)):
             raise JobFailed(
                 "Seeds, prompts or answers changed after this calibration, so labeling stopped. Run calibration again."
             )

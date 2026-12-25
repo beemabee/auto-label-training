@@ -75,7 +75,7 @@ Skrip ini:
 Tidak ada yang dipasang di luar folder repo. Skrip selesai dengan benar bila baris terakhirnya seperti ini:
 
 ```
-151 passed, 1 warning in 41.50s
+160 passed, 1 warning in 41.66s
 
 AL&T is ready. Start it with:
     .venv\Scripts\python.exe -m alt
@@ -176,3 +176,23 @@ Nama GPU dan versi driver harus tampil. Lalu pasang PyTorch dengan CUDA ke dalam
 Hasil yang benar diawali `True`, diikuti nama GPU. PyTorch membawa CUDA sendiri, jadi versi CUDA Toolkit yang
 terpasang tidak harus sama. Yang penting driver NVIDIA cukup baru. Unduhan ini butuh akses ke
 `download.pytorch.org`, dan model auto-label nantinya butuh `huggingface.co`.
+
+### Daftar periksa sebelum engine GPU dipakai
+
+Untuk developer yang pertama kali menjalankan mode real di Windows 11 x64. Pengawasan proses dan penghapusan file di
+Windows baru diuji dengan simulasi di Linux. Latar belakangnya ada di
+[hasil review backend](reviews/2026-12-25-backend-phase1-outcomes.md#celah-yang-diketahui).
+
+1. **Job Object terpasang.**
+   - [ ] Jalankan dari `.venv` di PowerShell, lalu di terminal IDE yang sudah memakai Job Object sendiri.
+   - [ ] `AssignProcessToJobObject` dan resume berhasil untuk launcher `.venv`, Python, dan anak bertingkat.
+   - [ ] Simulasikan kegagalan assignment, lalu pastikan tidak ada proses tersisa.
+2. **Tidak ada proses yang tertinggal.**
+   - [ ] Matikan worker pada tiga saat: sebelum assignment, setelah assignment sebelum resume, dan saat anak aktif. Tidak
+     boleh ada proses tertangguh atau proses GPU yang tersisa. Saat pertama adalah celah yang sudah diketahui.
+   - [ ] Uji induk yang langsung keluar, dan pembatalan paksa.
+   - [ ] `ActiveProcesses` bernilai nol sebelum job berikutnya mulai.
+3. **File di NTFS.** Tiap kali, periksa file di disk dan baris di tabel `trash`.
+   - [ ] Hapus file yang sedang dibaca.
+   - [ ] Tolak akses ke file untuk sementara, lalu pulihkan izinnya.
+   - [ ] Penuhi disk, dan mulai ulang server di tengah pekerjaan.

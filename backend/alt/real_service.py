@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+from contextlib import suppress
 from pathlib import Path
 from typing import BinaryIO, Literal
 
@@ -46,6 +47,7 @@ from .storage import (
     ProcessLock,
     Storage,
     abandon,
+    cancel_marker,
     discard,
     empty_trash,
     expire,
@@ -831,10 +833,23 @@ class RealService:
             return q.to_schema(self._get(session, JobRow, job_id, "Job"))
 
     def cancel_job(self, job_id: str) -> s.Job:
-        with self.db.write() as session:
-            job = self._get(session, JobRow, job_id, "Job")
-            q.cancel(session, job)
-            return q.to_schema(job)
+        """Usually done at once. When the job hangs with the write lock, this waits until the worker has killed it,
+        which takes less time than SQLite waits for the lock."""
+        with self.db.read() as session:
+            if self._get(session, JobRow, job_id, "Job").status in q.FINISHED:
+                raise Conflict("This job has already finished")
+        marker = cancel_marker(self.storage.root, job_id)
+        try:
+            with suppress(OSError):  # such as a full disk; then only the row can tell
+                marker.touch()
+            with self.db.write() as session:
+                job = self._get(session, JobRow, job_id, "Job")
+                if job.status != s.JobStatus.canceled:  # the worker may have settled it already
+                    q.cancel(session, job)
+                return q.to_schema(job)
+        finally:
+            with suppress(OSError):
+                marker.unlink(missing_ok=True)
 
     def job_events(self, job_id: str, after_seq: int) -> list[s.JobEvent]:
         if after_seq < 0:

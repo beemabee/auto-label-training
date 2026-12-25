@@ -54,6 +54,15 @@ def drain(service: RealService) -> list[s.Job]:
         done.append(service.get_job(job.id))
 
 
+def back_to_version_1(session) -> None:
+    """Give the database the trash table and version number of commit b717a32."""
+    run = session.connection().exec_driver_sql
+    run("DROP TABLE trash")
+    run("CREATE TABLE trash (id INTEGER NOT NULL PRIMARY KEY, path VARCHAR NOT NULL, after DATETIME NOT NULL)")
+    run("CREATE INDEX ix_trash_after ON trash (after)")
+    run("PRAGMA user_version = 1")
+
+
 def wait_for(condition, seconds: float = 30, what: str = "condition"):
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
