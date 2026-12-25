@@ -1050,7 +1050,8 @@ export interface components {
             fps?: number;
             /**
              * Dedupe
-             * @default true
+             * @description Drop frames that look like the last kept one. Off by default: with a fixed camera this also drops frames with small objects, such as people
+             * @default false
              */
             dedupe?: boolean;
             /**

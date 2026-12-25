@@ -191,11 +191,20 @@ export function Data({ id }: Props) {
               <label className="field">
                 Similarity threshold
                 <input required type="number" name="threshold" min="0" max="32" defaultValue="6" />
-                <span className="help">0 to 32. Higher drops more frames as duplicates.</span>
+                <span className="help">
+                  Only applies when dropping near-duplicate frames. Higher values (0 to 32) drop more frames.
+                </span>
               </label>
-              <label className="tick">
-                <input type="checkbox" name="dedupe" defaultChecked /> Drop near-duplicate frames
-              </label>
+              <div className="field">
+                <label className="tick">
+                  <input type="checkbox" name="dedupe" aria-describedby="dedupe-help" />
+                  Drop near-duplicate frames
+                </label>
+                <span className="help" id="dedupe-help">
+                  Off by default. With a fixed camera, this filter can drop frames that contain small objects,
+                  such as people.
+                </span>
+              </div>
             </div>
           </details>
           <div className="row" style={{ marginTop: 'var(--space-md)' }}>
