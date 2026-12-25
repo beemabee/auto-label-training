@@ -52,6 +52,9 @@ antar proses hanya id dan folder data, karena Windows memulai proses dari nol.
   mati, apa pun sebabnya. Heartbeat tidak dipakai, karena ikut berhenti saat PC tidur.
 - **Setiap job punya nomor percobaan** (`jobs.attempt`). Tulisan dari percobaan lama ditolak.
 - **Bila proses induk mati**, worker dan job berhenti sendiri dalam sekitar satu detik.
+- **Job berikutnya menunggu seluruh pohon proses berhenti**, termasuk proses anak yang ditinggal mati oleh induknya. Di
+  Windows pohon itu diikat dengan Job Object sebelum kode job berjalan (`windows_job.py`); di Linux dengan process group.
+- **Pembatalan diperiksa di baris job**, di dalam transaksi yang menerbitkan frame, kotak, atau hasil akhir.
 - **Hasil, status akhir, dan satu event `end`** disimpan dalam satu transaksi.
 
 Job yang tertinggal `running` diselesaikan saat worker mulai lagi: diulang dari awal, sampai tiga kali percobaan. Training
@@ -81,8 +84,14 @@ data/
 - Path di database relatif terhadap folder data. Semua file satu project ada di satu folder.
 - Yang akan dihapus dicatat di tabel `trash` dalam transaksi yang sama dengan penghapusan barisnya. File yang masih
   dibuka di Windows dicoba lagi tiap 30 detik. File setengah jadi juga tercatat di sana sampai selesai.
+- File setengah jadi milik proses yang menulisnya (`trash.writer`), tanpa batas waktu. Pembersih baru boleh menghapusnya
+  setelah penulisnya melepas, atau setelah proses itu terbukti mati karena kunci filenya bebas. Menerbitkan file gagal
+  dengan pesan yang jelas bila catatannya sudah diserahkan ke pembersih.
+- Tiap operasi hapus memberi tanda klaim sendiri (`trash.claim`) dan hanya menyelesaikan baris yang masih membawa tanda
+  itu. Id di `trash` acak dan tidak pernah dipakai ulang.
 - Menghapus file sumber tidak menghapus salinannya di snapshot training. Salinan itu hilang saat projectnya dihapus.
-- Arsip export dibuat baru untuk tiap unduhan, dan dihapus setelah satu jam.
+- Arsip export dibuat baru untuk tiap unduhan, dan dihapus satu jam setelah selesai dibuat.
+- `PRAGMA user_version` menyimpan versi tabel, sekarang 2. Database versi 1 dinaikkan otomatis saat dibuka.
 
 ## Status frame
 
@@ -122,7 +131,9 @@ menyarankan C. Batas ini tebakan awal dan perlu disesuaikan dengan data nyata.
 
 Prompt terbaik tiap class dinilai sekali lagi bersama-sama, seperti saat auto-label, karena detektor teks bisa memberi
 skor berbeda bila promptnya digabung. Kalibrasi yang dibuat sebelum seed, prompt, atau ukuran object minimum berubah
-ditolak, dan user diminta menjalankannya lagi.
+ditolak, dan user diminta menjalankannya lagi. Dasar kalibrasi ikut disimpan di job, lalu diperiksa lagi sebelum engine
+berjalan dan sebelum tiap frame ditulis. Bila berubah di tengah jalan, job berhenti dengan status `failed`; frame yang
+sudah ditulis sebelum perubahan tetap ada.
 
 Prompt dan threshold dipilih pada seed yang sama dengan yang dipakai menilai, jadi angkanya cenderung terlalu bagus.
 UI harus menyebutnya sebagai perkiraan.

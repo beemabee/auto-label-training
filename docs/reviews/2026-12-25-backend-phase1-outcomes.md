@@ -26,6 +26,21 @@ Nomor 1, 2, dan 13 sudah selesai sebelumnya di server simulasi. Service sungguha
 | 19 | Proses dan penyimpanan di Windows | **Diperbaiki, belum dijalankan di Windows** | Proses anak hanya menerima id dan path absolut. Diuji di Linux: nama folder non-ASCII dan berspasi, batas panjang path, media rusak, dan penulis bersamaan. Tes: `test_worker.py`, `test_media.py`. Paket versi Windows tersedia untuk semua dependensi, tetapi belum pernah dijalankan. |
 | 20 | Prasyarat pemasangan | **Diperbaiki, belum dijalankan di Windows** | Cadangan launcher, cek versi `.venv`, Node 22.12+, dan tes frontend sudah ada di `setup.ps1`. Ditambah: versi paket dikunci di `backend/constraints.txt` dan Python 32-bit ditolak. Tes: `test_setup_installs_the_tested_versions`. |
 
+## Perbaikan setelah review kedua
+
+Codex memeriksa commit b717a32 pada 25 Des 2026 dan menemukan dua masalah P1 dan empat P2. Hasil untuk nomor 5, 6, 7, 12, 14,
+dan 19 di tabel atas berlaku setelah perbaikan ini.
+
+| Review kedua | Masalah | Hasil | Yang dikerjakan |
+|---|---|---|---|
+| P1 nomor 1 | Pembersih bisa menghapus unggahan yang sudah sah | **Diperbaiki** | File yang sedang ditulis dimiliki penulisnya tanpa batas waktu. Menerbitkan dan menghapus saling mengunci di satu transaksi. Umur ZIP dihitung sejak selesai. Tes: `test_a_slow_writer_keeps_its_file`, `test_a_cleaner_that_is_already_busy_leaves_a_finished_upload_alone`, `test_a_file_given_to_the_cleaner_is_never_published`, `test_files_of_a_server_that_died_are_cleaned_up_at_the_next_start`, `test_an_export_is_kept_for_an_hour_after_it_was_finished`. |
+| P1 nomor 2 | Dua pembersih bisa menghilangkan perintah hapus | **Diperbaiki** | Id acak dan klaim per operasi. Versi database naik ke 2, dengan migrasi. Tes: `test_a_late_cleaner_does_not_touch_a_newer_order`, `test_a_postponed_delete_belongs_to_whoever_claimed_it_last`, `test_a_cleaner_that_dies_leaves_its_work_to_the_next`, `test_a_database_of_the_previous_version_is_upgraded`. |
+| P2 nomor 3 | Proses anak hidup lebih lama dari job | **Diperbaiki, belum dijalankan di Windows** | Pohon proses diikat sejak awal, dan antrian menunggu sampai kosong. Tes: `test_children_of_a_job_that_exits_at_once_do_not_outlive_it`, `test_the_next_job_waits_for_a_process_that_does_not_stop`. Untuk Job Object di Windows hanya ukuran strukturnya yang diuji. |
+| P2 nomor 4 | Pembatalan tetap menerbitkan frame | **Diperbaiki** | Diperiksa di baris job dalam transaksi penerbitan. Tes: `test_7_a_cancel_just_before_publishing_publishes_nothing`, `test_7_a_cancel_just_before_boxes_are_written_writes_none`. |
+| P2 nomor 5 | Kalibrasi usang lolos di antrian | **Diperbaiki** | Dasar kalibrasi disimpan di job dan diperiksa lagi. Tes: `test_14_a_change_while_the_job_waits_stops_it_before_the_engine`, `test_14_a_change_while_the_engine_runs_stops_the_writing`. |
+| P2 nomor 6 | Filter duplikat membuang frame berisi orang | **Menunggu keputusan owner** | Belum diubah. Pengukuran reviewer: orang setinggi 80 px terbuang di 171 dari 180 posisi, dan 320 px di 80 dari 180. |
+| Tes tambahan | ZIP yang masih dibaca, dan commit gagal karena disk penuh | **Ditambahkan** | Tes: `test_an_export_that_is_still_being_read_stays_readable`, `test_a_failed_commit_on_a_full_disk_leaves_no_file_and_no_row`, `test_sqlite_out_of_space_is_a_clear_message`. Yang kedua menemukan bahwa commit gagal meninggalkan file sampai satu jam dan membalas galat umum; sekarang file langsung dihapus dan pesannya jelas. |
+
 ## Usulan perubahan kontrak
 
 Belum ada yang diterapkan. Semuanya mengubah `schemas.py` atau `routes.py` (K6: `engines.py`), dan sebagian besar juga

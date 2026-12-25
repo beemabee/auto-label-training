@@ -75,7 +75,7 @@ Skrip ini:
 Tidak ada yang dipasang di luar folder repo. Skrip selesai dengan benar bila baris terakhirnya seperti ini:
 
 ```
-116 passed, 1 warning in 39.94s
+151 passed, 1 warning in 41.50s
 
 AL&T is ready. Start it with:
     .venv\Scripts\python.exe -m alt
