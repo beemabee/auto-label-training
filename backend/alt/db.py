@@ -7,6 +7,8 @@ API streams to the browser.
 
 from __future__ import annotations
 
+import errno
+import sqlite3
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -14,11 +16,26 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import JSON, URL, Engine, ForeignKey, Index, TypeDecorator, UniqueConstraint, create_engine, event, text
+from sqlalchemy import (
+    JSON,
+    URL,
+    Connection,
+    Engine,
+    ForeignKey,
+    Index,
+    TypeDecorator,
+    UniqueConstraint,
+    create_engine,
+    event,
+    text,
+)
 from sqlalchemy import DateTime as SaDateTime
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
-SCHEMA_VERSION = 1  # raise it, and add a migration, whenever a table changes
+from .service import Conflict
+
+SCHEMA_VERSION = 2  # raise it, and add a migration, whenever a table changes
 
 
 def new_id() -> str:
@@ -200,12 +217,42 @@ class PredictionRow(Base):
 
 class TrashRow(Base):
     """A path to delete from disk. Written in the same transaction that makes the path unreachable, or before
-    a file is created that nothing refers to yet. So a crash or a file Windows keeps open never leaks data."""
+    a file is created that nothing refers to yet. So a crash or a file Windows keeps open never leaks data.
+
+    While `writer` is set, the path belongs to a live process and no cleaner may touch it. See storage.py."""
 
     __tablename__ = "trash"
-    id: Mapped[int] = mapped_column(primary_key=True)
+    id: Mapped[str] = mapped_column(primary_key=True, default=new_id)  # random: SQLite hands out freed integers again
     path: Mapped[str]
     after: Mapped[datetime] = mapped_column(default=now, index=True)  # not before this moment
+    writer: Mapped[str | None]  # the kind of process still making this file
+    claim: Mapped[str | None]  # the one delete operation that may settle this row
+
+
+@contextmanager
+def disk_errors() -> Iterator[None]:
+    """Turn a full disk into a message a person can act on, whether a file or the database hit it."""
+    try:
+        yield
+    except (OSError, OperationalError) as exc:
+        if isinstance(exc, OSError):
+            full = exc.errno in (errno.ENOSPC, errno.EDQUOT) or getattr(exc, "winerror", None) in (39, 112)
+        else:
+            full = getattr(exc.orig, "sqlite_errorcode", None) == sqlite3.SQLITE_FULL
+        if full:
+            raise Conflict("The disk is full. Free some space, then try again.") from exc
+        raise
+
+
+def _new_trash_ids(connection: Connection) -> None:
+    """Version 1 to 2: ids that are never reused, and columns for who holds a path."""
+    connection.exec_driver_sql("ALTER TABLE trash RENAME TO trash_v1")
+    connection.exec_driver_sql("DROP INDEX ix_trash_after")
+    Base.metadata.create_all(connection)
+    connection.exec_driver_sql(
+        "INSERT INTO trash (id, path, after) SELECT lower(hex(randomblob(16))), path, after FROM trash_v1"
+    )
+    connection.exec_driver_sql("DROP TABLE trash_v1")
 
 
 def open_database(path: Path) -> Engine:
@@ -227,8 +274,10 @@ def open_database(path: Path) -> Engine:
     # IMMEDIATE, so that an API and a worker starting together do not both try to create the tables.
     with engine.execution_options(immediate=True).begin() as connection:
         found = connection.exec_driver_sql("PRAGMA user_version").scalar_one()
-        if found not in (0, SCHEMA_VERSION):
+        if found not in (0, 1, SCHEMA_VERSION):
             raise RuntimeError(f"{path} has schema version {found}, but this AL&T needs version {SCHEMA_VERSION}.")
+        if found == 1:
+            _new_trash_ids(connection)
         Base.metadata.create_all(connection)
         connection.exec_driver_sql(f"PRAGMA user_version = {SCHEMA_VERSION}")
     return engine
@@ -250,7 +299,7 @@ class Database:
     @contextmanager
     def write(self) -> Iterator[Session]:
         """Takes the write lock up front, so what is checked inside is still true at commit."""
-        with Session(self._writer, expire_on_commit=False) as session, session.begin():
+        with disk_errors(), Session(self._writer, expire_on_commit=False) as session, session.begin():
             yield session
 
     def close(self) -> None:

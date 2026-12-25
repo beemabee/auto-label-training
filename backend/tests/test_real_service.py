@@ -29,21 +29,9 @@ BOX = [10.0, 10.0, 50.0, 60.0]
 
 
 @pytest.fixture
-def service(tmp_path):
-    service = RealService(tmp_path / "data", run_worker=False)
-    yield service
-    service.close()
-
-
-@pytest.fixture
 def client(service):
     with TestClient(create_app(service), base_url="http://localhost") as client:
         yield client
-
-
-@pytest.fixture
-def project(service):
-    return service.create_project(s.ProjectCreate(name="Gudang")).id
 
 
 class Labeler(AutoLabeler):
@@ -377,6 +365,47 @@ def test_7_canceling_halfway_publishes_nothing_and_can_be_retried(service, proje
     assert [f.index for f in frames(service, project)] == [0, 1, 2]
 
 
+def test_7_a_cancel_just_before_publishing_publishes_nothing(service, project, monkeypatch):
+    """Too late for the engine's own check, which looks at most every 250 ms."""
+    service.add_asset(project, "a.jpg", io.BytesIO(jpeg()))
+    job = service.start_extract(project, s.ExtractRequest())
+    original = media.extract_image
+
+    def extract(*args):
+        result = original(*args)
+        service.cancel_job(job.id)
+        return result
+
+    monkeypatch.setattr(media, "extract_image", extract)
+    [job] = drain(service)
+    assert job.status == "canceled" and frames(service, project) == []
+    assert len(files(service)) == 1  # the upload
+    monkeypatch.undo()
+    service.start_extract(project, s.ExtractRequest())  # and the file can be extracted again
+    drain(service)
+    assert len(frames(service, project)) == 1
+
+
+def test_7_a_cancel_just_before_boxes_are_written_writes_none(service, project, labeler, monkeypatch):
+    label = class_id(service, project)
+    first, *_ = add_images(service, project, 3)
+    save(service, first, label, BOX)
+    job = service.start_autolabel(project, s.AutoLabelRequest(engine="active_loop"))
+    original = labeler.detect
+
+    def detect(images, prompts, min_score, ctx):
+        for number, result in enumerate(original(images, prompts, min_score, ctx)):
+            ctx.check()
+            if number == 1:
+                service.cancel_job(job.id)
+            yield result
+
+    monkeypatch.setattr(labeler, "detect", detect)
+    [job] = drain(service)
+    assert job.status == "canceled"
+    assert [f.status for f in frames(service, project)] == ["labeled", "auto", "unlabeled"]
+
+
 def test_7_interrupted_attempt_starts_over_without_duplicates(service, project, tmp_path, monkeypatch):
     service.add_asset(project, "b.jpg", io.BytesIO(jpeg(9)))
     add_video(service, project, tmp_path, [1, 1, 2])
@@ -586,18 +615,57 @@ def calibrated(service, project, labels, count=3):
     return first, job.result_id
 
 
-@pytest.mark.parametrize("change", ["seed", "prompt", "answers"])
-def test_14_a_calibration_from_before_a_change_is_refused(service, project, labeler, change):
-    label = class_id(service, project)
-    seed, calibration = calibrated(service, project, [label])
+def outdate(service, project, seed, label, change):
     if change == "seed":
         save(service, seed, label, BOX)
     elif change == "prompt":
         service.update_class(label, s.ClassUpdate(prompts=["worker"]))
     else:
         service.save_spec(project, s.ProjectSpec(min_object_px=40))
+
+
+CHANGES = pytest.mark.parametrize("change", ["seed", "prompt", "answers"])
+
+
+@CHANGES
+def test_14_a_calibration_from_before_a_change_is_refused(service, project, labeler, change):
+    label = class_id(service, project)
+    seed, calibration = calibrated(service, project, [label])
+    outdate(service, project, seed, label, change)
     with pytest.raises(Conflict, match="Run calibration again"):
         service.start_autolabel(project, s.AutoLabelRequest(calibration_id=calibration))
+
+
+@CHANGES
+def test_14_a_change_while_the_job_waits_stops_it_before_the_engine(service, project, labeler, monkeypatch, change):
+    label = class_id(service, project)
+    seed, calibration = calibrated(service, project, [label])
+    service.start_autolabel(project, s.AutoLabelRequest(calibration_id=calibration))
+    outdate(service, project, seed, label, change)
+    monkeypatch.setattr(labeler, "detect", lambda *_: pytest.fail("the engine was started"))
+    [job] = drain(service)
+    assert job.status == "failed" and "Run calibration again" in job.error
+    assert [f.status for f in frames(service, project)] == ["labeled", "unlabeled", "unlabeled"]
+
+
+@CHANGES
+def test_14_a_change_while_the_engine_runs_stops_the_writing(service, project, labeler, monkeypatch, change):
+    label = class_id(service, project)
+    seed, calibration = calibrated(service, project, [label])
+    service.start_autolabel(project, s.AutoLabelRequest(calibration_id=calibration))
+    original = labeler.detect
+
+    def detect(images, prompts, min_score, ctx):
+        for number, result in enumerate(original(images, prompts, min_score, ctx)):
+            if number == 1:
+                outdate(service, project, seed, label, change)
+            yield result
+
+    monkeypatch.setattr(labeler, "detect", detect)
+    [job] = drain(service)
+    assert job.status == "failed" and "Run calibration again" in job.error
+    # The first frame was written while the calibration still held.
+    assert [f.status for f in frames(service, project)] == ["labeled", "auto", "unlabeled"]
 
 
 def test_14_relabeling_some_classes_keeps_boxes_of_the_others(service, project, labeler):

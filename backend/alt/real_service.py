@@ -34,14 +34,26 @@ from .db import (
     PredictionRow,
     ProjectRow,
     RunRow,
+    disk_errors,
     new_id,
-    now,
 )
 from .engine_registry import SIMULATED
 from .rules import after_review, check_saved_items, display_name, merged_source
 from .service import Conflict, Invalid, NotFound
-from .storage import KEEP_UNFINISHED, ProcessLock, Storage, discard, disk_errors, empty_trash, keep
-from .tasks import calibration_basis, open_to_engine
+from .storage import (
+    KEEP_EXPORT,
+    SERVER,
+    ProcessLock,
+    Storage,
+    abandon,
+    discard,
+    empty_trash,
+    expire,
+    publish,
+    release,
+    reserve,
+)
+from .tasks import calibration_basis, open_to_engine, still_calibrated
 from .worker import WorkerProcess
 
 SERVER_LOCK = "server.lock"
@@ -58,6 +70,8 @@ class RealService:
         if not self._lock.acquire():
             raise RuntimeError(f"AL&T is already running with the data folder {data_dir}.")
         self.db = Database(data_dir / "alt.db")
+        with self.db.write() as session:
+            release(session, SERVER)  # holding the lock proves that every earlier server is gone
         # Uploads are first received in a temporary file. Large videos belong on the data disk, not on C:.
         uploads = data_dir / "tmp"
         shutil.rmtree(uploads, ignore_errors=True)
@@ -114,10 +128,6 @@ class RealService:
             )  # fmt: skip
             for f in rows
         ]
-
-    def _discarded(self, *paths: str | None) -> None:
-        """Delete now what the last transaction discarded. The worker retries what is still open."""
-        empty_trash(self.db, self.storage, [p for p in paths if p])
 
     # ------------------------------------------------------------------ system
 
@@ -208,13 +218,13 @@ class RealService:
                 for job in session.scalars(query).all():
                     q.cancel(session, job)
                 if session.scalar(query.limit(1)) is None:
-                    discard(session, folder)
+                    claim = discard(session, folder)
                     session.delete(project)
                     break
             if time.monotonic() > deadline:
                 raise Conflict("A job of this project is still stopping. Try again in a moment.")
             time.sleep(0.2)
-        self._discarded(folder)
+        empty_trash(self.db, self.storage, claim)  # the worker retries what is still open
 
     def get_spec(self, project_id: str) -> s.ProjectSpec:
         with self.db.read() as session:
@@ -284,10 +294,10 @@ class RealService:
         return ("video" if suffix in VIDEO_SUFFIXES else "image"), suffix
 
     def _receive(self, project_id: str, relative: str, content: BinaryIO, kind: str, filename: str) -> media.MediaInfo:
-        """Store an upload and check that it can be read. It counts as trash until a row refers to it."""
+        """Store an upload and check that it can be read. It stays reserved until a row refers to it."""
         with self.db.write() as session:
             self._project(session, project_id)
-            discard(session, relative, after=now() + KEEP_UNFINISHED)
+            reserve(session, relative, SERVER)
         path = self.storage.path(relative)
         try:
             with disk_errors():
@@ -296,18 +306,11 @@ class RealService:
                     shutil.copyfileobj(content, out, 1024 * 1024)
             return media.probe_video(path) if kind == "video" else media.probe_image(path)
         except media.MediaError as exc:
-            self._abandon(relative)
+            abandon(self.db, self.storage, relative)
             raise Invalid(f"{filename} is {exc}") from None
         except Exception:
-            self._abandon(relative)
+            abandon(self.db, self.storage, relative)
             raise
-
-    def _abandon(self, relative: str) -> None:
-        """Clean up a file that will not be used after all."""
-        with self.db.write() as session:
-            keep(session, relative)
-            discard(session, relative)
-        self._discarded(relative)
 
     def add_asset(self, project_id: str, filename: str, content: BinaryIO) -> s.Asset:
         filename = display_name(filename)
@@ -324,21 +327,22 @@ class RealService:
                     width=info.width, height=info.height, duration_s=info.duration_s,
                 )  # fmt: skip
                 session.add(row)
-                keep(session, relative)
+                publish(session, relative)
                 session.flush()
                 return self._assets(session, [row])[0]
-        except (NotFound, OSError):  # the project was deleted during the upload
-            self._abandon(relative)
-            raise NotFound("Project not found") from None
+        except Exception as exc:
+            abandon(self.db, self.storage, relative)
+            if isinstance(exc, (NotFound, OSError)):  # the project was deleted during the upload
+                raise NotFound("Project not found") from None
+            raise
 
     def delete_asset(self, asset_id: str) -> None:
         """An extraction that is busy with this file notices and drops it."""
         with self.db.write() as session:
             asset = self._get(session, AssetRow, asset_id, "Asset")
-            paths = (asset.path, asset.frames_path)
-            discard(session, *paths)
+            claim = discard(session, asset.path, asset.frames_path)
             session.delete(asset)
-        self._discarded(*paths)
+        empty_trash(self.db, self.storage, claim)  # the worker retries what is still open
 
     def start_extract(self, project_id: str, body: s.ExtractRequest) -> s.Job:
         with self.db.write() as session:
@@ -542,7 +546,8 @@ class RealService:
             return self._annotation_set(session, frame)
 
     def export_dataset(self, project_id: str, fmt: Literal["coco", "yolo"]) -> Path:
-        """Every download gets an archive of its own, deleted an hour later."""
+        """Every download gets an archive of its own, deleted an hour after it was finished. On Windows a download
+        that is still going then keeps the file until it ends; elsewhere a deleted file stays readable."""
         with self.db.read() as session:
             self._project(session, project_id)
             selection = select_frames(session, project_id)
@@ -551,17 +556,20 @@ class RealService:
         relative = self.storage.project(project_id, "exports", f"{new_id()}.zip")
         with self.db.write() as session:
             self._project(session, project_id)
-            discard(session, relative, after=now() + KEEP_UNFINISHED)
+            reserve(session, relative, SERVER)
         path = self.storage.path(relative)
         try:
             with disk_errors():
                 path.parent.mkdir(parents=True, exist_ok=True)
                 write_export(self.storage.root, path, selection, fmt)
+            with self.db.write() as session:
+                self._project(session, project_id)
+                expire(session, relative, KEEP_EXPORT)
         except FileNotFoundError:
-            self._abandon(relative)
+            abandon(self.db, self.storage, relative)
             raise Conflict("The project changed during the export. Try again.") from None
         except Exception:
-            self._abandon(relative)
+            abandon(self.db, self.storage, relative)
             raise
         return path
 
@@ -595,8 +603,9 @@ class RealService:
             if set(body.thresholds) - set(own):
                 raise Invalid("thresholds names a class that is not in this project")
             if body.engine == s.AutoLabelEngine.zero_shot:
-                prompts, limits = self._calibrated(session, project_id, body.calibration_id, set(own))
+                prompts, limits, basis = self._calibrated(session, project_id, body.calibration_id, set(own))
             else:
+                basis = None
                 mine = FrameRow.project_id == project_id
                 if session.scalar(select(FrameRow.id).where(mine, trainable()).limit(1)) is None:
                     raise Conflict("The active loop needs frames you have labeled or reviewed")
@@ -613,13 +622,16 @@ class RealService:
                 "limits": limits | body.thresholds,
                 "relabel_auto": body.relabel_auto,
                 "min_object_px": s.ProjectSpec.model_validate(project.spec).min_object_px,
+                # The job checks again that the calibration still holds, because it may wait in the queue for hours.
+                "calibration_id": body.calibration_id if basis else None,
+                "basis": basis,
             }
             return q.to_schema(q.enqueue(session, project_id, s.JobKind.autolabel, params))
 
     @staticmethod
     def _calibrated(
         session: Session, project_id: str, calibration_id: str | None, own: set[str]
-    ) -> tuple[dict[str, str], dict[str, float]]:
+    ) -> tuple[dict[str, str], dict[str, float], dict]:
         if not calibration_id:
             raise Invalid("calibration_id is required for zero_shot")
         row = session.get(CalibrationRow, calibration_id)
@@ -628,11 +640,9 @@ class RealService:
         chosen = [c for c in s.Calibration.model_validate(row.payload).classes if c.class_id in own]
         if not chosen:
             raise Conflict("None of the calibrated classes are in this project any more. Run calibration again.")
-        current = calibration_basis(session, project_id, [c.class_id for c in chosen])
-        before = {**row.basis, "prompts": {k: v for k, v in row.basis["prompts"].items() if k in own}}
-        if current != before:
+        if not still_calibrated(session, project_id, row.basis, [c.class_id for c in chosen]):
             raise Conflict("Seeds, prompts or answers changed after this calibration. Run calibration again.")
-        return {c.class_id: c.prompt for c in chosen}, {c.class_id: c.threshold for c in chosen}
+        return {c.class_id: c.prompt for c in chosen}, {c.class_id: c.threshold for c in chosen}, row.basis
 
     def review_frame(self, frame_id: str, body: s.ReviewRequest) -> s.Frame:
         with self.db.write() as session:
@@ -693,7 +703,7 @@ class RealService:
         output = self.storage.project(project_id, "runs", run_id)
         with self.db.write() as session:
             self._project(session, project_id)
-            discard(session, snapshot, after=now() + KEEP_UNFINISHED)
+            reserve(session, snapshot, SERVER)
         try:
             with disk_errors():
                 write_snapshot(self.storage.root, self.storage.path(snapshot), run_id, selection, splits, config)
@@ -708,14 +718,14 @@ class RealService:
                     snapshot_path=snapshot, output_path=output,
                 )  # fmt: skip
                 session.add(row)
-                keep(session, snapshot)
+                publish(session, snapshot)
                 session.flush()
                 return _run(row, job)
         except FileNotFoundError:
-            self._abandon(snapshot)
+            abandon(self.db, self.storage, snapshot)
             raise Conflict("The project changed while the dataset was copied. Try again.") from None
         except Exception:
-            self._abandon(snapshot)
+            abandon(self.db, self.storage, snapshot)
             raise
 
     def list_runs(self, project_id: str) -> list[s.ModelRun]:
@@ -780,12 +790,14 @@ class RealService:
                     id=prediction_id, run_id=run_id, job_id=job.id, filename=filename, kind=kind, input_path=relative
                 )
                 session.add(row)
-                keep(session, relative)
+                publish(session, relative)
                 session.flush()
                 return _prediction(row, job)
-        except (NotFound, IntegrityError):
-            self._abandon(relative)
-            raise NotFound("Run not found") from None
+        except Exception as exc:
+            abandon(self.db, self.storage, relative)
+            if isinstance(exc, (NotFound, IntegrityError)):
+                raise NotFound("Run not found") from None
+            raise
 
     def list_predictions(self, run_id: str) -> list[s.Prediction]:
         with self.db.read() as session:

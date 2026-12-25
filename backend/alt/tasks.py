@@ -31,14 +31,15 @@ from .db import (
     PredictionRow,
     ProjectRow,
     RunRow,
+    disk_errors,
     new_id,
     now,
 )
 from .engine_registry import SIMULATED
 from .engines import ImageRef, JobContext
-from .jobs import JobFailed, owned
+from .jobs import JobFailed, owned, publishing
 from .rules import HUMAN_DONE, clean_detections
-from .storage import Storage, discard, disk_errors, keep
+from .storage import JOB, Storage, abandon, publish, reserve
 
 SAMPLE_FRAMES = 20
 PREVIEW_FRAMES = 8
@@ -115,10 +116,10 @@ def _extract_asset(
         asset = session.get(AssetRow, asset_id)
         if asset is None:
             raise _AssetGone
-        # A new folder per attempt, listed as trash until the frames are published. Whatever goes wrong,
-        # leftovers are cleaned up and never mixed with the frames of another attempt.
+        # A new folder per attempt, reserved until the frames are published. Whatever goes wrong, leftovers are
+        # cleaned up and never mixed with the frames of another attempt.
         folder = task.storage.project(asset.project_id, "frames", f"{asset_id}-{new_id()[:8]}")
-        discard(session, folder)
+        reserve(session, folder, JOB)
         filename, kind, source = asset.filename, asset.kind, task.storage.path(asset.path)
 
     checked = time.monotonic()
@@ -134,23 +135,26 @@ def _extract_asset(
         task.ctx.progress(start + share * fraction, f"{filename}: {_count(kept, 'frame')}")
 
     out_dir = task.storage.path(folder)
-    with disk_errors():
-        if kind == "video":
-            result = media.extract_video(
-                source,
-                out_dir,
-                fps=settings.fps,
-                dedupe_threshold=settings.dedupe_threshold if settings.dedupe else None,
-                max_frames=settings.max_frames_per_asset,
-                tick=tick,
-            )
-        else:
-            tick(0, 0)
-            result = media.extract_image(source, out_dir)
-    task.ctx.check()
-    with task.db.write() as session:
-        owned(session, task.job.id, task.job.attempt)
-        _publish(session, asset_id, folder, result)
+    try:
+        with disk_errors():
+            if kind == "video":
+                result = media.extract_video(
+                    source,
+                    out_dir,
+                    fps=settings.fps,
+                    dedupe_threshold=settings.dedupe_threshold if settings.dedupe else None,
+                    max_frames=settings.max_frames_per_asset,
+                    tick=tick,
+                )
+            else:
+                tick(0, 0)
+                result = media.extract_image(source, out_dir)
+        with task.db.write() as session:
+            publishing(session, task.job.id, task.job.attempt)
+            _publish(session, asset_id, folder, result)
+    except Exception:
+        abandon(task.db, task.storage, folder)
+        raise
     return filename, result
 
 
@@ -179,7 +183,7 @@ def _publish(session: Session, asset_id: str, folder: str, result: media.Extract
     )
     asset.extracted_at, asset.extract_job_id, asset.extract_error = now(), None, None
     asset.frames_path = folder
-    keep(session, folder)
+    publish(session, folder)
 
 
 # --------------------------------------------------------------------------- suggest
@@ -225,6 +229,13 @@ def calibration_basis(session: Session, project_id: str, class_ids: list[str]) -
     }
 
 
+def still_calibrated(session: Session, project_id: str, basis: dict, class_ids: list[str]) -> bool:
+    """Whether a calibration made on `basis` still holds for these classes. Classes deleted since do not count."""
+    current = calibration_basis(session, project_id, class_ids)
+    before = {k: v for k, v in basis["prompts"].items() if k in current["prompts"]}
+    return current == {**basis, "prompts": before}
+
+
 def run_calibration(task: Task) -> Outcome:
     project_id = task.job.project_id
     with task.db.read() as session:
@@ -267,7 +278,17 @@ def autolabel(task: Task) -> Outcome:
     params = task.job.params
     prompts, limits = params["prompts"], params["limits"]
     allowed = open_to_engine(params["relabel_auto"])
+    basis = params.get("basis")  # zero-shot only: what the prompts and limits were measured on
+
+    def check_calibration(session: Session) -> None:
+        """A person may change seeds, prompts or answers while this job waits or runs."""
+        if basis and not still_calibrated(session, task.job.project_id, basis, list(prompts)):
+            raise JobFailed(
+                "Seeds, prompts or answers changed after this calibration, so labeling stopped. Run calibration again."
+            )
+
     with task.db.read() as session:
+        check_calibration(session)
         query = select(FrameRow).where(FrameRow.project_id == task.job.project_id, allowed).order_by(FrameRow.index)
         frames = session.scalars(query).all()
     labeler = engine_registry.auto_labeler()
@@ -282,7 +303,8 @@ def autolabel(task: Task) -> Outcome:
             if d.class_id in limits and d.score >= limits[d.class_id]
         ]
         with task.db.write() as session:
-            owned(session, task.job.id, task.job.attempt)
+            publishing(session, task.job.id, task.job.attempt)
+            check_calibration(session)
             # A person may have got here first, so check again: still allowed, and still the revision we read.
             current = session.scalar(
                 select(FrameRow).where(FrameRow.id == frame.id, FrameRow.revision == frame.revision, allowed)

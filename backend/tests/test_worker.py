@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import io
 import subprocess
 import sys
@@ -17,15 +18,15 @@ from support import add_images, frames, jpeg, save, wait_for, wait_job, write_vi
 
 from alt import jobs as q
 from alt import schemas as s
-from alt import worker
+from alt import windows_job, worker
 from alt.app import create_app
 from alt.config import data_folder
-from alt.db import Database, JobEventRow, JobRow, ProjectRow
+from alt.db import Database, JobEventRow, JobRow, ProjectRow, TrashRow
 from alt.job_runner import JOB_LOCK
-from alt.processes import descendants, kill_all, start_module
+from alt.processes import ProcessTree, descendants, kill_all, start_module
 from alt.real_service import RealService
 from alt.service import Conflict, NotFound
-from alt.storage import ProcessLock
+from alt.storage import JOB, ProcessLock, reserve
 
 
 @pytest.fixture
@@ -152,6 +153,61 @@ def test_a_job_that_ignores_cancel_is_killed(quiet, folder, monkeypatch):
     thread.join(20)
     assert not thread.is_alive() and not job_processes(folder)
     assert (quiet.get_job(run.job_id).status, ends(quiet, run.job_id)) == ("canceled", 1)
+
+
+ORPHAN = """
+import subprocess, sys
+children = [subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"]) for _ in range(2)]
+open(sys.argv[1], "w").write(" ".join(str(child.pid) for child in children))
+"""
+
+
+def test_children_of_a_job_that_exits_at_once_do_not_outlive_it(db, folder, monkeypatch):
+    """The job is gone before the worker looks for the first time, so its children have no parent to be found by."""
+    job_id = queue_job(db)
+    with db.write() as session:
+        job = q.claim(session)
+        reserve(session, "projects/p/frames/half", JOB)
+    pids = folder / "pids"
+    monkeypatch.setattr(worker, "module_command", lambda *_: [sys.executable, "-c", ORPHAN, str(pids)])
+    settled_with = []
+    original = worker.settle
+
+    def settle(*args):
+        children = [int(pid) for pid in pids.read_text().split()]
+        settled_with.extend(pid for pid in children if psutil.pid_exists(pid) and not gone(psutil.Process(pid)))
+        original(*args)
+
+    monkeypatch.setattr(worker, "settle", settle)
+    worker.supervise(db, job, folder)
+    assert len(pids.read_text().split()) == 2 and settled_with == []
+    with db.read() as session:
+        assert session.get(JobRow, job_id).status == "failed"
+        assert session.scalar(select(TrashRow)).writer is None  # its half-made files may be cleaned up now
+
+
+def test_the_next_job_waits_for_a_process_that_does_not_stop(db, folder, monkeypatch, capsys):
+    queue_job(db)
+    with db.write() as session:
+        job = q.claim(session)
+    answers = [False, False, True]
+
+    class Stubborn(ProcessTree):
+        def stop(self, timeout):
+            with db.write() as session:
+                assert q.claim(session) is None and session.get(JobRow, job.id).status == "running"
+            return super().stop(timeout) and answers.pop(0)
+
+    monkeypatch.setattr(worker, "ProcessTree", Stubborn)
+    monkeypatch.setattr(worker, "module_command", lambda *_: [sys.executable, "-c", ""])
+    worker.supervise(db, job, folder)
+    assert answers == [] and capsys.readouterr().err.count("does not stop") == 2
+
+
+def test_windows_job_object_structures_have_the_documented_size():
+    """All that can be checked of windows_job.py on another system. Sizes for 64-bit Windows."""
+    found = [ctypes.sizeof(t) for t in (windows_job.BasicLimits, windows_job.ExtendedLimits, windows_job.Accounting)]
+    assert found == [64, 144, 48]
 
 
 def test_a_second_worker_refuses_to_start(quiet, folder):

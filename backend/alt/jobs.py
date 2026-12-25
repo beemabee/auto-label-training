@@ -14,8 +14,9 @@ from sqlalchemy.orm import Session
 
 from . import schemas as s
 from .db import AssetRow, Database, JobEventRow, JobRow, now
-from .engines import JobContext
+from .engines import JobCanceled, JobContext
 from .service import Conflict
+from .storage import JOB, release
 
 FINISHED = (s.JobStatus.succeeded, s.JobStatus.failed, s.JobStatus.canceled)
 ACTIVE = (s.JobStatus.queued, s.JobStatus.running)
@@ -86,6 +87,15 @@ def owned(session: Session, job_id: str, attempt: int) -> JobRow:
     return job
 
 
+def publishing(session: Session, job_id: str, attempt: int) -> JobRow:
+    """The fence for results a person will see. `ctx.check()` may be a moment behind; this looks at the row, and
+    the write lock keeps a new request out until the commit."""
+    job = owned(session, job_id, attempt)
+    if job.cancel_requested:
+        raise JobCanceled
+    return job
+
+
 def finish(
     session: Session,
     job: JobRow,
@@ -124,6 +134,7 @@ def recover(session: Session) -> int:
     Most jobs can simply start again: they publish their results in one step or skip what is done. Training is
     not restarted by itself, because it can take hours and the user may not want that when opening the app.
     """
+    release(session, JOB)
     left = session.scalars(select(JobRow).where(JobRow.status == s.JobStatus.running)).all()
     for job in left:
         if job.cancel_requested:

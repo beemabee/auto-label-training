@@ -19,13 +19,14 @@ from . import schemas as s
 from .db import Database, JobRow
 from .job_runner import JOB_LOCK
 from .jobs import JobLost, claim, finish, owned, recover
-from .processes import descendants, exit_with_parent, kill_all, start_module
-from .storage import ProcessLock, Storage, empty_trash
+from .processes import ProcessTree, descendants, exit_with_parent, kill_all, module_command, start_module
+from .storage import JOB, ProcessLock, Storage, empty_trash, release
 
 WORKER_LOCK = "worker.lock"
 IDLE_SECONDS = 0.3
 WATCH_SECONDS = 0.5
 CANCEL_GRACE_SECONDS = 10  # a job that ignores a cancel request for this long is killed
+STOP_SECONDS = 30  # how often to say that a killed process is still there
 ANOTHER_WORKER = 3  # exit code
 
 
@@ -40,37 +41,41 @@ def wait_for_old_job(data_dir: Path) -> None:
 
 def supervise(db: Database, job: JobRow, data_dir: Path) -> None:
     """Run the job in a new process and return when that process, and all it started, are gone."""
-    process = start_module(
-        "alt.job_runner",
-        *("--data-dir", str(data_dir), "--job", job.id, "--attempt", str(job.attempt)),
-        *("--parent-pid", str(os.getpid())),
+    tree = ProcessTree(
+        module_command(
+            "alt.job_runner",
+            *("--data-dir", str(data_dir), "--job", job.id, "--attempt", str(job.attempt)),
+            *("--parent-pid", str(os.getpid())),
+        )
     )
-    helpers = {}
     asked_at: float | None = None
-    killed = False
     while True:
         try:
-            process.wait(WATCH_SECONDS)
+            tree.process.wait(WATCH_SECONDS)
             break
         except subprocess.TimeoutExpired:
             pass
-        # Remember helpers while their parent lives. Once it is gone, the system no longer tells whose they were.
-        helpers.update({p.pid: p for p in descendants(process.pid)})
+        tree.watch()
         with db.read() as session:
             row = session.get(JobRow, job.id)
             stop = row is None or row.cancel_requested or row.attempt != job.attempt
         if stop and asked_at is None:
             asked_at = time.monotonic()
-        if asked_at is not None and time.monotonic() - asked_at > CANCEL_GRACE_SECONDS and not killed:
-            killed = True
-            kill_all([*helpers.values()])
-            process.kill()
-    kill_all([p for p in helpers.values() if p.is_running()])
-    settle(db, job, process.returncode)
+        if asked_at is not None and time.monotonic() - asked_at > CANCEL_GRACE_SECONDS:
+            break
+    # Nothing else may run while a process of this job could still write or hold the GPU, so wait for as long as
+    # it takes. A driver that hangs can keep a process from ending; only a restart of the computer helps then.
+    while not tree.stop(STOP_SECONDS):
+        print("A process of the last job does not stop. The next job waits for it.", file=sys.stderr)
+    code = tree.process.wait()
+    tree.close()
+    settle(db, job, code)
 
 
 def settle(db: Database, job: JobRow, code: int) -> None:
-    """A process that crashed or was killed could not report its end, so do it here."""
+    """A process that crashed or was killed could not clean up or report its end, so do it here."""
+    with db.write() as session:
+        release(session, JOB)
     try:
         with db.write() as session:
             row = owned(session, job.id, job.attempt)

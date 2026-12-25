@@ -16,7 +16,7 @@ from pathlib import Path
 from . import schemas as s
 from .db import Database, JobRow
 from .engines import JobCanceled
-from .jobs import JobFailed, JobLost, finish, job_context, owned
+from .jobs import JobFailed, JobLost, finish, job_context, owned, publishing
 from .processes import exit_with_parent
 from .service import ServiceError
 from .storage import ProcessLock, Storage
@@ -32,9 +32,7 @@ def run(db: Database, storage: Storage, job_id: str, attempt: int) -> None:
             job = owned(session, job_id, attempt)
         outcome = TASKS[job.kind](Task(db, storage, job, ctx))
         with db.write() as session:
-            row = owned(session, job_id, attempt)
-            if row.cancel_requested:  # it came in time: whoever pressed Cancel should see `canceled`
-                raise JobCanceled
+            row = publishing(session, job_id, attempt)
             outcome.save(session)
             finish(session, row, s.JobStatus.succeeded, outcome.message, result_id=outcome.result_id)
     except JobLost:
