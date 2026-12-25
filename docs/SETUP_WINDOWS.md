@@ -7,7 +7,8 @@ Yang berjalan setelah panduan ini adalah **mode demo**: seluruh antarmuka bisa d
 model masih simulasi. GPU belum dipakai.
 
 > Skrip pemasangan sudah dijalankan penuh di Linux dengan PowerShell 7, dan sintaksnya ditulis untuk
-> Windows PowerShell 5.1. Skrip ini **belum pernah dijalankan di Windows**. Bila ada langkah yang gagal, lihat
+> Windows PowerShell 5.1. Setelah itu skrip diubah sedikit (versi paket dikunci, Python 32-bit ditolak) dan perubahan
+> itu belum dijalankan. Skrip ini **belum pernah dijalankan di Windows**. Bila ada langkah yang gagal, lihat
 > [Bila ada masalah](#bila-ada-masalah), dan salin pesan error-nya apa adanya saat melapor.
 
 ## Ringkasan
@@ -74,7 +75,7 @@ Skrip ini:
 Tidak ada yang dipasang di luar folder repo. Skrip selesai dengan benar bila baris terakhirnya seperti ini:
 
 ```
-23 passed, 1 warning in 5.12s
+116 passed, 1 warning in 39.94s
 
 AL&T is ready. Start it with:
     .venv\Scripts\python.exe -m alt
@@ -103,6 +104,18 @@ Yang bisa dicoba di project **Warehouse demo**:
 
 Project **Empty project** menunjukkan tampilan saat belum ada data.
 
+### Memakai data sendiri (mode real)
+
+```powershell
+$env:ALT_MODE = "real"
+$env:ALT_DATA_DIR = "D:\alt-data"   # opsional
+.venv\Scripts\python -m alt
+```
+
+Upload, ekstraksi video, label, review, dan export bekerja sungguhan, dan datanya tetap ada setelah server dimulai
+ulang. Saran class, auto-label, dan training **masih simulasi**: skor dan modelnya bukan hasil dari data Anda. Mode ini
+**belum pernah dicoba di Windows**. Untuk kembali ke demo: `Remove-Item Env:ALT_MODE`.
+
 ## 5. Memperbarui ke versi terbaru
 
 ```powershell
@@ -125,6 +138,7 @@ Skrip aman dijalankan berulang kali.
 | `Filename too long` saat `git clone` | Batas panjang path Windows | `git config --global core.longpaths true`, lalu clone lagi di folder yang pendek seperti `C:\work`. |
 | Server gagal mulai, port sudah dipakai | Ada program lain di port 8000 | `$env:ALT_PORT = "8010"`, jalankan lagi, buka `http://127.0.0.1:8010`. |
 | `ALT_HOST=... would open AL&T to the network` | `ALT_HOST` diisi selain `127.0.0.1` | Hapus variabel itu: `Remove-Item Env:ALT_HOST`. AL&T tanpa login, jadi sengaja hanya bisa dibuka dari PC itu sendiri. |
+| `AL&T is already running with the data folder ...` | Server lain memakai folder data yang sama | Tutup jendela server yang lama, atau pakai `ALT_DATA_DIR` lain. |
 | Halaman kosong atau `Not Found` di alamat utama | Frontend belum di-build | Jalankan skrip langkah 3 lagi, lalu mulai ulang server. |
 | Browser di PC lain tidak bisa membuka | Memang dibatasi | Buka dari PC tempat AL&T berjalan. |
 
@@ -138,8 +152,8 @@ Semuanya opsional dan diatur lewat variabel lingkungan sebelum server dijalankan
 |---|---|---|
 | `ALT_PORT` | `8000` | Port server. |
 | `ALT_HOST` | `127.0.0.1` | Hanya menerima `127.0.0.1` atau `localhost`. |
-| `ALT_MODE` | `mock` | Mode demo. `real` baru tersedia setelah backend sungguhan dibuat. |
-| `ALT_DATA_DIR` | `data\` di folder repo | Tempat video, frame, dan model nantinya. Taruh di disk yang lega. |
+| `ALT_MODE` | `mock` | `mock` untuk demo, `real` untuk memakai data sendiri. |
+| `ALT_DATA_DIR` | `data\` di folder repo | Tempat database, video, dan frame di mode `real`. Taruh di disk lokal yang lega, paling panjang 120 karakter. |
 | `ANTHROPIC_API_KEY` | kosong | Untuk saran class lewat Claude nantinya. Jangan ditulis di file dalam repo. |
 
 ## Nanti, saat AI sungguhan dipasang: GPU dan PyTorch

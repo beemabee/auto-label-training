@@ -203,6 +203,19 @@ def test_running_job_can_be_canceled():
         raise AssertionError("not canceled")
 
 
+def test_deleting_a_project_also_removes_its_predictions():
+    """Finding 5, in the mock."""
+    with TestClient(create_app(MockService(speed=0)), base_url="http://localhost") as client:
+        project = demo(client)["id"]
+        [run] = ok(client.get(f"/api/projects/{project}/runs"))
+        prediction = ok(client.post(f"/api/runs/{run['id']}/predictions", files={"file": ("a.png", png())}), 202)
+        finish(client, {"id": prediction["job_id"]})
+        media = f"/api/predictions/{prediction['id']}/media"
+        assert client.get(media).status_code == 200
+        assert client.delete(f"/api/projects/{project}").status_code == 204
+        assert client.get(media).status_code == 404
+
+
 def test_errors_share_one_shape(client):
     for response, status, code in (
         (client.get("/api/projects/none"), 404, "not_found"),

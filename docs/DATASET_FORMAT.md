@@ -4,7 +4,7 @@ Snapshot adalah satu-satunya masukan `Trainer.train`. Backend membuatnya saat ru
 setelah itu. Tiap engine mengubahnya sendiri ke format yang ia butuhkan.
 
 ```
-data/snapshots/<run_id>/
+data/projects/<project_id>/snapshots/<run_id>/
   manifest.json
   images/<frame_id>.jpg
   train.json
@@ -46,3 +46,6 @@ Format deteksi COCO dengan `images`, `annotations`, dan `categories`:
 2. Acak urutan kelompok dengan `seed`, lalu isi test, val, dan train sampai mendekati rasionya.
 3. Satu kelompok tidak pernah terbagi ke dua split.
 4. Bila ada split yang wajib tetapi kosong, tolak run dengan pesan yang jelas. Jangan diam-diam memakai split acak.
+5. Split yang tidak punya satu kotak pun juga ditolak, karena skornya tidak akan berarti.
+
+Gambar di `images/` bisa berupa hard link ke frame aslinya, jadi engine hanya boleh membacanya.

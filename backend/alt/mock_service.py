@@ -246,6 +246,9 @@ class MockService:
             for job in self.jobs.values():
                 if job.project_id == project_id:
                     self.cancels[job.id].set()
+            for prediction in list(self.predictions.values()):
+                if self.runs[prediction.run_id].project_id == project_id:
+                    del self.predictions[prediction.id]  # its media can no longer be fetched; close() removes the file
             for table in (self.classes, self.runs):
                 for key in [k for k, v in table.items() if v.project_id == project_id]:
                     del table[key]
